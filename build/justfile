@@ -277,10 +277,10 @@ setup-repos target repos_dir="/tmp/repos":
             mkdir -p /var/lib/alternatives
             dnf5 install -y dnf-plugins-core
             # Terra
-            dnf5 config-manager addrepo --from-repofile=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo
-            dnf5 install -y terra-release --overwrite
+            dnf5 config-manager addrepo --overwrite --from-repofile=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo
+            dnf5 install -y terra-release
             # GitHub CLI
-            dnf5 config-manager addrepo --from-repofile=https://cli.github.com/packages/rpm/gh-cli.repo
+            dnf5 config-manager addrepo --overwrite --from-repofile=https://cli.github.com/packages/rpm/gh-cli.repo
             # ACT local GitHub Actions + Ghostty terminal
             dnf5 -y copr enable goncalossilva/act
             dnf5 -y copr enable scottames/ghostty
