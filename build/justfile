@@ -827,11 +827,11 @@ install-anaconda:
 
 # --- Bazzite / Fedora Workstation ---------------------------------------------
 
-# Install Java 21 OpenJDK
+# Install Java 25 OpenJDK
 [group('workstation-bazzite')]
 install-java:
     dnf install -y \
-        java-21-openjdk
+        java-25-openjdk
 
 # Install KDE PIM, Konsole/Yakuake, Discover plugins, and Qt6 utilities
 [group('workstation-bazzite')]
