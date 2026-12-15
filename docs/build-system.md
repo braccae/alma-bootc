@@ -70,7 +70,7 @@ flowchart TD
         subgraph Matrix["Build Matrix: kmods.Containerfile"]
             A1["Alma Linux (amd64)<br/>quay.io/almalinuxorg/almalinux-bootc:10"]
             A2["Alma Linux (arm64)<br/>quay.io/almalinuxorg/almalinux-bootc:10"]
-            B1["Bazzite (amd64)<br/>ghcr.io/ublue-os/bazzite:stable-44"]
+            B1["Bazzite (amd64)<br/>ghcr.io/ublue-os/bazzite:stable-45"]
         end
         Artifacts["Uploaded Artifacts:<br/>zfs-rpms-alma-amd64<br/>zfs-rpms-alma-arm64<br/>zfs-rpms-bazzite-amd64"]
         Bundle["Bundle Job: kmods-bundle.Containerfile<br/>FROM scratch<br/>COPY zfs/ /zfs/"]
