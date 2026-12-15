@@ -38,7 +38,7 @@ jobs:
             runner: ubuntu-24.04-arm
           - variant: bazzite
             arch: amd64
-            base_image: ghcr.io/ublue-os/bazzite:stable-44
+            base_image: ghcr.io/ublue-os/bazzite:stable-45
             runner: ubuntu-24.04
     steps:
       - name: Checkout

@@ -274,11 +274,22 @@ setup-repos target repos_dir="/tmp/repos":
                     cp "${REPOS_DIR}/${repo_file}" "/etc/yum.repos.d/${repo_file}"
                 fi
             done
+            # Cloudflare WARP lags new Fedora releases; fall back to previous releasever if 404.
+            if [ -f /etc/yum.repos.d/cloudflare-warp.repo ]; then
+                FEDORA_VER="$(rpm -E %fedora)"
+                if ! curl -fsI "https://pkg.cloudflareclient.com/rpm/${FEDORA_VER}/repodata/repomd.xml" >/dev/null 2>&1; then
+                    FALLBACK_VER="$((FEDORA_VER - 1))"
+                    echo "WARNING: cloudflare-warp repo for Fedora ${FEDORA_VER} not available; falling back to ${FALLBACK_VER}"
+                    sed -i "s|\$releasever|${FALLBACK_VER}|g" /etc/yum.repos.d/cloudflare-warp.repo
+                fi
+            fi
             mkdir -p /var/lib/alternatives
             dnf5 install -y dnf-plugins-core
-            # Terra
-            dnf5 config-manager addrepo --overwrite --from-repofile=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo
-            dnf5 install -y terra-release
+            # Terra (Bazzite F45+ pre-installs terra-release under /usr/share/dnf5/repos.d/)
+            if ! rpm -q terra-release >/dev/null 2>&1; then
+                dnf5 config-manager addrepo --overwrite --from-repofile=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo
+                dnf5 install -y terra-release
+            fi
             # GitHub CLI
             dnf5 config-manager addrepo --overwrite --from-repofile=https://cli.github.com/packages/rpm/gh-cli.repo
             # ACT local GitHub Actions + Ghostty terminal
@@ -857,7 +868,7 @@ install-misc-tools:
         waypipe \
         tailscale \
         zsh \
-        input-leap \
+        deskflow \
         rclone \
         mpv \
         sqlite-devel \
@@ -1146,7 +1157,7 @@ configure-alma-workstation:
 
 # Fetch plasma-nm SRPM and install its build dependencies (cacheable layer before patching)
 [group('webtop')]
-prepare-plasma-nm-builddeps version="6.7.5" release="1.fc44":
+prepare-plasma-nm-builddeps version="6.8.4" release="1.fc45":
     #!/usr/bin/env bash
     # plasma-nm draws "network-unavailable" for Tun/Veth devices, which is
     # exactly what a container uplink is (pasta tap / netavark veth). Prepare the
@@ -1166,8 +1177,23 @@ prepare-plasma-nm-builddeps version="6.7.5" release="1.fc44":
              /tmp/rpmbuild/SRPMS
     curl -fsSL -o "/tmp/srpm/plasma-nm-${VERSION}-${RELEASE}.src.rpm" \
         "https://kojipkgs.fedoraproject.org/packages/plasma-nm/${VERSION}/${RELEASE}/src/plasma-nm-${VERSION}-${RELEASE}.src.rpm"
+    KF6_VER="$(rpm -q --qf '%{VERSION}' kf6-kcoreaddons 2>/dev/null || true)"
     rpm -i --define "_topdir /tmp/rpmbuild" /tmp/srpm/plasma-nm-*.src.rpm
     dnf5 builddep -y /tmp/rpmbuild/SPECS/plasma-nm.spec
+    # Keep KF6 6.x packages aligned with the base image's pinned KF6 version
+    # (Bazzite may exclude newer Qt6 updates, causing dnf5 builddep to upgrade
+    # a subset of kf6-* packages while others stay pinned, breaking CMake).
+    if [ -n "$KF6_VER" ]; then
+        mismatched=()
+        while read -r pkg ver; do
+            if [[ "$ver" == 6.* ]] && [ "$ver" != "$KF6_VER" ]; then
+                mismatched+=("${pkg}-${KF6_VER}-*")
+            fi
+        done < <(rpm -qa --qf '%{NAME} %{VERSION}\n' 'kf6-*')
+        if [ "${#mismatched[@]}" -gt 0 ]; then
+            dnf5 install -y --allowerasing "${mismatched[@]}"
+        fi
+    fi
 
 # Apply local tun/veth patch to plasma-nm and build binary RPMs into /tmp/rpmbuild/RPMS
 [group('webtop')]

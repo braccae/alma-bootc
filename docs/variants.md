@@ -17,8 +17,8 @@ This repository maintains 13 Containerfiles across two primary OS families: **Al
 | [kmods.Containerfile](kmods.Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10`<br>*(configurable via `ARG BASE_IMAGE`)* | Compiles OpenZFS kernel modules and signs binaries using Secure Boot MOK | AlmaLinux | `.github/workflows/container-kmods.yml` (build job) | Builds matrix targets (`alma-amd64`, `alma-arm64`, `bazzite-amd64`). |
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | Aggregates compiled multi-arch ZFS RPM trees into a unified distribution container | AlmaLinux | `.github/workflows/container-kmods.yml` (bundle job) | Emits `ghcr.io/braccae/kmods:latest` containing `/zfs/`. |
 | `test.Containerfile` | Configurable | Ephemeral test container definition for local validation | AlmaLinux | **None** | Explicitly git-ignored. Used for scratch builds. |
-| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-44` | Containerized remote KDE Wayland desktop accessible over HTTP via Selkies | Bazzite | `.github/workflows/container-webtop.yml` | Experimental rootless desktop streaming container. Selkies 2.1 (pixelflux compositor, pcmflux audio), all units opt-in at boot. |
-| [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-44` | Primary desktop workstation image with KDE, ZFS, and virtualization tools | Bazzite | `.github/workflows/container-workstation.yml` | Production image; the previous modification freeze was lifted (migration to AlmaLinux is shelved). |
+| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Containerized remote KDE Wayland desktop accessible over HTTP via Selkies | Bazzite | `.github/workflows/container-webtop.yml` | Experimental rootless desktop streaming container. Selkies 2.1 (pixelflux compositor, pcmflux audio), all units opt-in at boot. |
+| [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Primary desktop workstation image with KDE, ZFS, and virtualization tools | Bazzite | `.github/workflows/container-workstation.yml` | Production image; the previous modification freeze was lifted (migration to AlmaLinux is shelved). |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | Bare-bones KDE Plasma 6 GUI base (Plasma Login Manager, Flatpak/Discover, hardware/filesystem/codec support) | AlmaLinux | `.github/workflows/container-workstation-alma.yml` | Base for derived GUI variants; applications come from Flatpak/AppImage. |
 
 ---
@@ -79,13 +79,13 @@ This repository maintains 13 Containerfiles across two primary OS families: **Al
 ### Bazzite Family (2 Containerfiles)
 
 11. **[webtop.Containerfile](webtop.Containerfile)**
-    - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-44 as base`.
+    - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-45 as base`.
     - **Role**: Browser-accessible KDE Wayland desktop streaming environment running inside an unprivileged rootless container. Selkies 2.1 provides the compositor (pixelflux) and audio engine (pcmflux); nginx reverse-proxies the dashboard and websocket on port 3000, and KWin runs nested on Selkies' compositor.
     - **Overlay**: Copies `rootfs/common/` and `rootfs/webtop/`.
     - **CI Note**: Automated CI workflow `.github/workflows/container-webtop.yml`.
 
 12. **[workstation.Containerfile](workstation.Containerfile)**
-    - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-44 AS base`.
+    - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-45 AS base`.
     - **Role**: Primary desktop workstation operating system with KDE Plasma, ZFS filesystem support via kmods, virtualization tools, and development tooling.
     - **Overlay**: Copies `rootfs/btrfs_config/` and `rootfs/workstation/`.
     - **Production image**: a live machine depends on this specification, so changes must be verified in a VM before publishing. The former modification freeze was lifted when the AlmaLinux migration was shelved.
