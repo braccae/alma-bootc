@@ -2,7 +2,7 @@ name: Webtop Alma Container
 
 on:
   workflow_run:
-    workflows: ["Alma Container"]
+    workflows: ["Workstation Alma Container"]
     types:
       - completed
     branches:
@@ -11,7 +11,9 @@ on:
     branches: ["main"]
     paths:
       - "webtop-alma.Containerfile"
+      - "webtop-alma.container"
       - "rootfs/webtop-alma/**"
+      - "build/plasma-nm/**"
       - "build/justfile"
       - ".github/workflows/container-webtop-alma.yml"
       - ".github/workflows/_reusable-container-build.yml"
@@ -37,7 +39,7 @@ jobs:
       image_desc: "alma kde webtop (selkies)"
       keywords: "webtop,alma,kde"
       architectures: '["amd64"]'
-      is_bootc: false
+      is_bootc: true
       rechunk: false
       free_disk_space: true
       use_btrfs_storage: true

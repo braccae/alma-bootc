@@ -1,0 +1,79 @@
+===== host user =====
+uid=2801(webtop) gid=2801(webtop) groups=2801(webtop),39(video),105(render)
+Linger=yes
+/etc/subuid:webtop:655360:65536
+/etc/subgid:webtop:655360:65536
+rootless=true driver=overlay runroot=/run/user/2801/containers
+===== image =====
+webtop-alma ghcr.io/braccae/webtop-alma:latest Up About a minute
+9ad33e74589a47062d10ceb106c57eebd93eeafbf405f6a5d04def13e15f7b67 12840048281
+===== socket =====
+enabled
+active
+Listen=/run/user/2801/webtop-alma.sock (Stream)
+ActiveState=active
+SubState=running
+===== ingress =====
+dashboard HTTP 200
+===== container =====
+webtop
+systemd
+LISTEN_FDS=1
+LISTEN_PID=1
+LISTEN_FDNAMES=webtop-alma.socket
+active
+===== helpers =====
+total 36
+lrwxrwxrwx. 1 root root   46 Nov  1 11:38 hermes -> /usr/local/lib/hermes-agent/.hermes/bin/hermes
+-rwxr-xr-x. 1 root root  434 Nov  1 14:09 modinfo
+-rwxr-xr-x. 1 root root 8969 Nov  1 14:39 start-webtop.sh
+-rwxr-xr-x. 1 root root 1167 Nov  1 14:12 webtop-appimage-run
+-rwxr-xr-x. 1 root root 1391 Nov  1 14:12 webtop-entrypoint
+-rwxr-xr-x. 1 root root 2040 Nov  1 14:12 webtop-gpu-report
+-rwxr-xr-x. 1 root root 3247 Nov  1 14:12 webtop-nm-uplink
+-rwxr-xr-x. 1 root root  622 Nov  1 14:12 webtop-wait-tailscale
+===== packages =====
+package kinfocenter is not installed
+fwupd-2.0.19-4.1.el10_2.x86_64
+plasma-discover-6.6.4-1.el10_2.x86_64
+masked
+ls: cannot access '/usr/share/dbus-1/system-services/org.freedesktop.fwupd.service': No such file or directory
+===== uplink / tailscale units =====
+Result=success
+ActiveState=active
+SubState=exited
+Result=success
+ActiveState=inactive
+SubState=dead
+active
+active
+active
+===== session =====
+core     pipewire
+core     wireplumber
+core     selkies
+core     kwin_wayland
+core     kded6
+core     plasmashell
+===== audio =====
+User Name: core
+Host Name: webtop
+Server Name: PulseAudio (on PipeWire 1.4.11)
+Default Sink: auto_null
+===== network =====
+eth0:tun:connected:pod-uplink
+lo:loopback:connected (externally):lo
+tailscale0:tun:unmanaged:
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 0.018/0.018/0.018/0.000 ms
+===== gpu =====
+vainfo: Driver version: Intel iHD driver for Intel(R) Gen Graphics - 25.2.6 ()
+	deviceName         = Intel(R) Arc(tm) A380 Graphics (DG2)
+	deviceName         = llvmpipe (LLVM 21.1.8, 256 bits)
+===== browsers / flatpak =====
+konqueror-25.12.3-1.el10_2.x86_64
+package firefox is not installed
+package chromium is not installed
+package falkon is not installed
+===== selinux =====
+0

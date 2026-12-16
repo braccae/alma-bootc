@@ -773,7 +773,7 @@ test-vm-bootc image='alma' tag='latest' memory=_VM_MEMORY vcpus=_VM_VCPUS: check
 
     # bootc-vm.7: kmods loaded (ZFS images only; skipped for non-kmod images)
     ssh "${SSH_OPTS[@]}" "core@${VM_IP}" "lsmod | grep -c zfs || true" > "$EVID_DIR/lsmod-zfs.txt" 2>&1 || true
-    if [[ "{{image}}" =~ ^(laptop|webtop)$ ]]; then
+    if [[ "{{image}}" =~ ^(laptop|webtop|webtop-alma)$ ]]; then
         C7="skipped"
     else
         ZFS_COUNT="$(tr -d '[:space:]' < "$EVID_DIR/lsmod-zfs.txt")"

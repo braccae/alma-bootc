@@ -120,6 +120,14 @@ The bootc ostree sysroot preparation requires filesystem-aware mount and compose
   - `usr/local/bin/modinfo`: fallback helper that resolves the in-image kernel version when the host kernel is not present under `/lib/modules` (build-time tooling).
   - `usr/share/polkit-1/actions/com.bitwarden.Bitwarden.policy`: Bitwarden vault-unlock polkit rule.
 
+### 8. `rootfs/webtop-alma/` (AlmaLinux Webtop Overlay)
+- **Target**: [webtop-alma.Containerfile](webtop-alma.Containerfile).
+- **Purpose**: Configures the rootless AlmaLinux KDE Plasma 6 Selkies streaming desktop:
+  - `etc/systemd/system/webtop.service`: Starts `/usr/local/bin/start-webtop.sh` as container root (for `/dev/dri` prep) which drops to `core`; loads `/etc/webtop-alma/session.env` and passes `CF_TURN_ID`/`CF_TURN_KEY`.
+  - `etc/webtop-alma/session.env`: Default session overrides (`SELKIES_ENABLE_BASIC_AUTH=false`, WebRTC/TURN and encoder comments).
+  - `etc/systemd/system/webtop-nm-uplink.service`, `webtop-tailscale-first.service`, `webtop-flatpak-appstream.service`: Container networking, VPN ordering, and Flatpak appstream units.
+  - `usr/local/bin/`: `start-webtop.sh`, `socket-activate-shim`, `webtop-nm-uplink`, `webtop-gpu-report`, `webtop-appimage-run`, `webtop-wait-tailscale`.
+
 ---
 
 ## Containerfile `COPY` Mapping Reference
@@ -140,3 +148,4 @@ The table below documents which Containerfile copies which `rootfs` subdirectory
 | [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | `rootfs/common/`<br>`rootfs/webtop/` | `/`<br>`/` | Selkies 2.1 in a pinned venv; nested KWin session; nginx front door on 3000. |
 | [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | `rootfs/btrfs_config/`<br>`rootfs/workstation/` | `/`<br>`/` | Production image (freeze lifted). Lines 63-64 (`non_btrfs/`, `common/`) are commented out. |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | `rootfs/workstation-alma/` | `/` | Inherits `rootfs/common/` and `rootfs/non_btrfs/` from the Alma base; adds the Flathub remote, ZRAM, and polkit workstation files. |
+| [webtop-alma.Containerfile](webtop-alma.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | `rootfs/webtop-alma/` | `/` | Selkies 2.1 in `/opt/selkies`, EL10-built interposers, patched `plasma-nm`, nested KWin session as `core`. |

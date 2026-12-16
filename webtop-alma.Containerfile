@@ -1,33 +1,76 @@
-# Webtop (Alma) — remote KDE Plasma desktop streamed with Selkies.
+# Webtop (Alma) — remote KDE Plasma desktop streamed with Selkies 2.1.
 #
-# Native AlmaLinux build. KDE Plasma comes from EPEL (Plasma 6.6.x), and
-# Selkies 2.1 (with its pixelflux compositor and pcmflux audio engine) is
-# installed from PyPI into its own venv.
+# This image is a derived variant of workstation-alma: it inherits Plasma 6.6.x,
+# KWin, Discover, Flatpak, the portals, PipeWire, the VA-API/Vulkan stack and the
+# only browser in the base (Konqueror). It deliberately adds no other browser.
 #
-# Nothing is copied out of the linuxserver images. Selkies 2.x bundles its own
-# web dashboard (selkies/selkies_web) and serves it from the same aiohttp
-# process as the websocket, so there is no nginx front-end and no /lsiopy venv
-# copy. The session is started explicitly by start-webtop.sh: selkies brings up
-# its compositor (wayland-1), kwin_wayland nests on it (wayland-0), and
-# plasmashell runs inside. startplasma-wayland is not used because its
-# systemd-managed target cannot be restarted inside a container.
-FROM ghcr.io/braccae/alma:latest
+# Architecture:
+#   * systemd is PID 1.
+#   * Selkies/pixelflux owns the outer compositor (wayland-1); KWin nests on it
+#     (wayland-0 + Xwayland); plasmashell runs inside that session.
+#   * Selkies 2.1 serves its own bundled web dashboard (selkies/selkies_web) and
+#     websocket from the same aiohttp listener, so there is no nginx front-end.
+#   * Ingress uses pasta port publishing: the host forwards 127.0.0.1:30000 to
+#     container port 3000, where Selkies serves the dashboard and websocket.
+#
+# The Selkies native interposers are built against EL10 from the upstream
+# addons/ sources instead of copying Fedora-built .so files into the image.
+#
+# Base image: published workstation-alma image. For a local build, pass
+# --build-arg BASE_IMAGE=localhost/workstation-alma:test.
+ARG BASE_IMAGE=ghcr.io/braccae/workstation-alma:workstation-alma
 
-# --- KDE Plasma 6 desktop, Wayland + Xwayland, audio ------------------------
+# --- Selkies native addons (input / webcam / fake udev) ---------------------
+FROM ${BASE_IMAGE} AS selkies-addons
+
+ARG SELKIES_VERSION=2.1.0
+
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    just -f /tmp/build.justfile build-selkies-addons "${SELKIES_VERSION}" && \
+    just -f /tmp/build.justfile cleanup-dnf
+
+# --- plasma-nm: treat the container uplink as wired -------------------------
+FROM ${BASE_IMAGE} AS plasma-nm-builder
+
+RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    --mount=type=bind,source=build/plasma-nm,target=/tmp/plasma-nm \
+    just -f /tmp/build.justfile build-plasma-nm-el10 /tmp/plasma-nm && \
+    just -f /tmp/build.justfile cleanup-dnf
+
+# --- final webtop layer -----------------------------------------------------
+FROM ${BASE_IMAGE}
+
+LABEL containers.bootc 1
+
+USER root
+
+# --- Webtop-specific deps and patched plasma-nm -----------------------------
+RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    --mount=type=bind,from=plasma-nm-builder,source=/tmp/rpmbuild/RPMS,target=/tmp/plasma-nm-rpms \
     just -f /tmp/build.justfile install-webtop-alma-deps && \
+    just -f /tmp/build.justfile install-plasma-nm /tmp/plasma-nm-rpms && \
     just -f /tmp/build.justfile cleanup-dnf
 
 # --- Selkies streaming server (from PyPI via uv; bundles web dashboard) -----
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-selkies 2.1.0 true
 
+# --- Native interposers built against EL10 ----------------------------------
+COPY --from=selkies-addons \
+    /tmp/selkies/addons/input-interposer/selkies_input_interposer.so /usr/lib/
+COPY --from=selkies-addons \
+    /tmp/selkies/addons/v4l2-interposer/selkies_v4l2_interposer.so /usr/lib/
+COPY --from=selkies-addons \
+    /tmp/selkies/addons/fake-udev/libudev.so.1.0.0-fake /opt/lib/
+
 # --- Local session overlay (late for optimal layer caching) -----------------
-# webtop.service + launcher scripts; see rootfs/webtop-alma/.
 COPY rootfs/webtop-alma/ /
 
 # --- Final configuration: core user, factory /etc sync, KDE defaults, units -
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
-    just -f /tmp/build.justfile configure-webtop-alma
+    just -f /tmp/build.justfile configure-webtop-alma && \
+    just -f /tmp/build.justfile cleanup-dnf
+
+RUN bootc container lint
 
 ENTRYPOINT ["/usr/lib/systemd/systemd"]

@@ -1,0 +1,40 @@
+diff -ruN a/libs/connectionicon.cpp b/libs/connectionicon.cpp
+--- a/libs/connectionicon.cpp	2026-04-07 07:58:04.000000000 +0000
++++ b/libs/connectionicon.cpp	2026-11-01 14:25:44.145697092 +0000
+@@ -348,7 +348,11 @@
+                         setWirelessIcon(device, ap->ssid());
+                     }
+                 }
+-            } else if (type == NetworkManager::Device::Ethernet) {
++            } else if (type == NetworkManager::Device::Ethernet //
++                       || type == NetworkManager::Device::Tun //
++                       || type == NetworkManager::Device::Veth) {
++                // Container uplinks are Tun (pasta tap) or Veth (netavark); the
++                // wired icon is the correct representation for them too.
+                 setConnectionIcon(QStringLiteral("network-wired-activated"));
+                 setConnectionTooltipIcon(QStringLiteral("network-wired-activated"));
+             } else if (type == NetworkManager::Device::Bridge) {
+diff -ruN a/libs/editor/uiutils.cpp b/libs/editor/uiutils.cpp
+--- a/libs/editor/uiutils.cpp	2026-04-07 07:58:04.000000000 +0000
++++ b/libs/editor/uiutils.cpp	2026-11-01 14:25:44.146035954 +0000
+@@ -95,7 +95,7 @@
+ 
+ bool UiUtils::isConnectionTypeSupported(NetworkManager::ConnectionSettings::ConnectionType type)
+ {
+-    if (type == NetworkManager::ConnectionSettings::Generic || type == NetworkManager::ConnectionSettings::Tun) {
++    if (type == NetworkManager::ConnectionSettings::Generic) {
+         return false;
+     }
+ 
+diff -ruN a/libs/networkstatus.cpp b/libs/networkstatus.cpp
+--- a/libs/networkstatus.cpp	2026-04-07 07:58:04.000000000 +0000
++++ b/libs/networkstatus.cpp	2026-11-01 14:25:44.146278175 +0000
+@@ -178,6 +178,8 @@
+             NetworkManager::Device::Ptr device = NetworkManager::findNetworkInterface(active->devices().first());
+             if (device
+                 && ((device->type() != NetworkManager::Device::Generic && device->type() <= NetworkManager::Device::Team)
++                    || device->type() == NetworkManager::Device::Tun
++                    || device->type() == NetworkManager::Device::Veth
+                     || device->type() == NetworkManager::Device::WireGuard)
+                 && device->type() != NetworkManager::Device::Loopback) {
+                 bool connecting = false;
