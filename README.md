@@ -39,7 +39,19 @@ This project builds upon bootc-compatible base images to create customized, immu
 > [!WARNING]
 > **EXPERIMENTAL**: The Webtop container is highly experimental. Many full desktop systems and applications do not currently function as expected. Specifically, launching **Steam**, deep desktop-container **networking**, and the **Software Center / Bazaar (Discover/flatpaks)** are currently unsupported and do not work.
 
-### 6. Workstation (Alma) (`workstation-alma.Containerfile`)
+### 6. Webtop (Alma) (`webtop-alma.Containerfile`)
+- **Base**: `ghcr.io/braccae/workstation-alma:workstation-alma`
+- **Purpose**: AlmaLinux successor to the Fedora webtop. Rootless KDE Plasma 6 desktop streamed with Selkies 2.1, published through pasta on host port 30000.
+- **Key Features**:
+  - Inherits Plasma 6.6.x, KWin, Discover, Flatpak, portals, PipeWire, VA-API/Vulkan and the base browser (Konqueror) from `workstation-alma`
+  - Selkies 2.1 serves its own dashboard and websocket; no nginx front-end
+  - systemd is PID 1; the rootless container starts at boot under the lingering host user and publishes `127.0.0.1:30000` → container `3000`
+  - Pasta keeps a fixed container address (`192.0.2.2/24`) so NetworkManager and the tray indicator have a stable uplink
+  - Patched `plasma-nm` and `webtop-nm-uplink.service` for the container network indicator; EL10-built Selkies input, V4L2 and fake-udev interposers
+  - Supports WebSockets (default) or WebRTC with Cloudflare TURN via `CF_TURN_ID`/`CF_TURN_KEY` or `/etc/webtop-alma/session.env`
+- See [docs/webtop-alma.md](docs/webtop-alma.md) for deployment, TURN, and troubleshooting details.
+
+### 7. Workstation (Alma) (`workstation-alma.Containerfile`)
 - **Base**: AlmaLinux bootc 10 (`ghcr.io/braccae/alma:latest`)
 - **Purpose**: Bare-bones KDE Plasma 6 GUI base for derived workstation variants — the AlmaLinux GUI base layer, not a full application bundle.
 - **Key Features**:
@@ -66,13 +78,15 @@ This project builds upon bootc-compatible base images to create customized, immu
 ├── workstation-alma.Containerfile # Workstation image (AlmaLinux-based)
 ├── dockerhost.Containerfile  # Docker Host image
 ├── webtop.Containerfile      # Desktop environment in container
+├── webtop-alma.Containerfile # AlmaLinux Selkies desktop in container
 ├── rootfs/                   # Filesystem overlays
 │   ├── btrfs_config/        # Btrfs-specific configurations
 │   ├── common/              # Shared configurations
 │   ├── hci/                 # HCI-specific files
 │   ├── workstation/         # Workstation-specific files
 │   ├── workstation-alma/    # AlmaLinux workstation overlay (Flathub remote, ZRAM, polkit)
-│   └── webtop/              # Desktop environment files
+│   ├── webtop/              # Desktop environment files
+│   └── webtop-alma/         # AlmaLinux Selkies session, units, and helpers
 ├── build/                    # Build artifacts
 ├── scripts/                  # Build and deployment scripts
 └── .github/                  # CI/CD workflows

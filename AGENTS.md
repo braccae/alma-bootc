@@ -58,7 +58,9 @@ This repository maintains bootable container (`bootc`) operating system images, 
     ├── hci/                    # Cockpit, QEMU, Samba configuration for HCI
     ├── non_btrfs/              # Standard composefs config for non-btrfs root
     ├── webtop/                 # Nginx, Selkies, and systemd units for Webtop
-    └── workstation/            # ZRAM and polkit configs for Workstation/Laptop
+    ├── webtop-alma/            # Selkies session, units and VPN helpers for the Alma webtop
+    ├── workstation/            # ZRAM and polkit configs for Workstation
+    └── workstation-alma/       # Flathub remote, ZRAM and polkit configs for the Alma GUI base
 ```
 
 Detailed overlay semantics and COPY mappings are documented in [docs/repo-map.md](docs/repo-map.md).
@@ -101,7 +103,7 @@ Full build pipeline and multi-staging patterns are documented in [docs/build-sys
 
 ## Variant Table
 
-Summary of all 12 Containerfiles in this repository:
+Summary of all 13 Containerfiles in this repository:
 
 | Containerfile | Base (FROM) | Purpose | Family | CI Workflow |
 | :--- | :--- | :--- | :--- | :--- |
@@ -115,7 +117,9 @@ Summary of all 12 Containerfiles in this repository:
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | Multi-arch bundle of compiled ZFS RPMs | Alma | `container-kmods.yml` |
 | `test.Containerfile` | Configurable | Ephemeral local scratch testing (git-ignored) | Alma | None |
 | [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Remote KDE Wayland desktop in container | Bazzite | `container-webtop.yml` |
+| [webtop-alma.Containerfile](webtop-alma.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | Rootless pasta-published Selkies KDE desktop | Alma | `container-webtop-alma.yml` |
 | [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Production KDE desktop (Bazzite F45) | Bazzite | `container-workstation.yml` |
+| [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | Bare-bones KDE Plasma 6 GUI base | Alma | `container-workstation-alma.yml` |
 
 Full variant details and relationships are documented in [docs/variants.md](docs/variants.md).
 

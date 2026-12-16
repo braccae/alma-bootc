@@ -1,0 +1,41 @@
+Lint warning: nonempty-run-tmp: Found content in runtime-only directories (/run, /tmp):
+  /run/cockpit
+  /run/cockpit/active.issue
+  /run/cockpit/inactive.issue
+  /run/cockpit/issue
+  /run/cups
+  ...and 1260 more
+
+Lint warning: sysusers: Found /etc/passwd entry without corresponding systemd sysusers.d:
+  avahi
+  core
+  libstoragemgmt
+  nm-openconnect
+  openvpn
+  ...and 2 more
+Found /etc/group entry without corresponding systemd sysusers.d:
+  avahi
+  core
+  libstoragemgmt
+  nm-openconnect
+  openvpn
+  ...and 3 more
+
+Lint warning: var-tmpfiles: Found content in /var missing systemd tmpfiles.d entries:
+  d /var/cache/foomatic 0755 root root - -
+  d /var/cache/ibus 0755 root root - -
+  d /var/cache/ibus/bus 0755 root root - -
+  d /var/cache/libX11 0755 root root - -
+  d /var/cache/libX11/compose 0755 root root - -
+  ...and 698 more
+Found non-directory/non-symlink files in /var:
+  var/lib/plocate/CACHEDIR.TAG
+  var/lib/systemd/linger/core
+  var/lib/crowdsec/data/crowdsec.db
+  var/lib/crowdsec/data/detect.yaml
+  var/lib/pcp/pmns/root
+  ...and 1319 more
+
+Checks passed: 10
+Checks skipped: 1
+Warnings: 3

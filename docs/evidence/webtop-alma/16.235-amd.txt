@@ -1,0 +1,62 @@
+===== host =====
+dev-pc
+NAME="CachyOS Linux"
+SELinux: not present
+rootless=true driver=overlay runtime=crun
+01:00.0 Non-Volatile memory controller: Sandisk Corp SanDisk Ultra 3D / WD PC SN530, IX SN530, Blue SN550 NVMe SSD (DRAM-less) (rev 01)
+11:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 10 [Radeon RX 5600 OEM/5600 XT / 5700/5700 XT] (rev ca)
+===== image =====
+088acb9e573e30a0cd5077cd0f7f61ba52c8f9625c96f1878a84954082f5a4ff 12839862798
+===== host units =====
+enabled
+active
+ActiveState=active
+SubState=running
+MainPID=1004402
+===== ingress =====
+LISTEN 0      4096                                127.0.0.1:3100       0.0.0.0:*
+dashboard HTTP 200
+===== existing fedora webtop untouched =====
+active
+fedora dashboard HTTP 200
+===== container =====
+webtop-alma-test Up About a minute 
+systemd
+LISTEN_FDS=1
+LISTEN_PID=1
+LISTEN_FDNAMES=webtop-alma-test.socket
+active
+===== session =====
+core     pipewire
+core     wireplumber
+core     selkies
+core     kwin_wayland
+core     kded6
+core     plasmashell
+===== audio =====
+User Name: core
+Server Name: PulseAudio (on PipeWire 1.4.11)
+Default Sink: auto_null
+===== network =====
+eth0:tun:connected:pod-uplink
+lo:loopback:connected (externally):lo
+tailscale0:tun:unmanaged:
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 0.015/0.015/0.015/0.000 ms
+===== gpu =====
+	deviceName         = AMD Radeon RX 5600 XT (RADV NAVI10)
+	deviceName         = llvmpipe (LLVM 21.1.8, 256 bits)
+libva info: Trying to open /usr/lib64/dri/radeonsi_drv_video.so
+libva info: va_openDriver() returns -1
+vaInitialize failed with error code -1 (unknown libva error),exit
+Trying display: wayland
+Trying display: x11
+Trying display: drm
+===== browsers / flatpak =====
+konqueror-25.12.3-1.el10_2.x86_64
+package firefox is not installed
+package chromium is not installed
+package falkon is not installed
+flathub	https://dl.flathub.org/repo/
+===== log noise =====
+0

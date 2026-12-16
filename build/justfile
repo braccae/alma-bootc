@@ -1352,45 +1352,73 @@ configure-webtop-fedora:
         webtop-flatpak-appstream.service
     systemctl enable etc-overlay-sync.service 2>/dev/null || true
 
-# Install KDE Plasma 6 desktop, Wayland/Xwayland, Mesa, and PipeWire packages for Alma webtop
+# Build Selkies native interposers and fake-udev from upstream source (EL10)
+[group('webtop')]
+build-selkies-addons version="2.1.0":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dnf install -y gcc make curl tar gzip pipewire-devel
+    curl -fsSL \
+        "https://github.com/selkies-project/selkies/archive/refs/tags/{{version}}.tar.gz" \
+        -o /tmp/selkies.tar.gz
+    mkdir -p /tmp/selkies
+    tar -xzf /tmp/selkies.tar.gz -C /tmp/selkies --strip-components=1
+    make -C /tmp/selkies/addons/input-interposer
+    make -C /tmp/selkies/addons/v4l2-interposer
+    make -C /tmp/selkies/addons/fake-udev
+
+# Download EPEL plasma-nm SRPM, apply EL10 tun/veth patch, and build binary RPMs into /tmp/rpmbuild/RPMS
+[group('webtop')]
+build-plasma-nm-el10 patch_dir="/tmp/plasma-nm":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dnf install -y dnf-plugins-core rpm-build cpio xz tar curl patch
+    mkdir -p /tmp/srpm /tmp/rpmbuild/BUILD /tmp/rpmbuild/RPMS \
+             /tmp/rpmbuild/SOURCES /tmp/rpmbuild/SPECS /tmp/rpmbuild/SRPMS
+    cd /tmp/srpm
+    dnf download --source plasma-nm
+    rpm -i --define "_topdir /tmp/rpmbuild" plasma-nm-*.src.rpm
+    sed -i 's/^Release:.*/Release: 1%{?dist}.webtop1/' /tmp/rpmbuild/SPECS/plasma-nm.spec
+    cp "{{patch_dir}}/0001-plasma-nm-treat-tun-veth-as-wired-el10.patch" \
+        /tmp/rpmbuild/SOURCES/0001-plasma-nm-treat-tun-veth-as-wired.patch
+    if ! grep -q '^Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec; then
+        sed -i '/^Release:/a Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec
+    fi
+    dnf builddep -y /tmp/rpmbuild/SPECS/plasma-nm.spec
+    rpmbuild -bb --nodeps --define "_topdir /tmp/rpmbuild" /tmp/rpmbuild/SPECS/plasma-nm.spec
+
+# Install webtop-specific packages on top of workstation-alma (no extra browser)
 [group('webtop')]
 install-webtop-alma-deps:
-    # plasma-workspace/plasma-desktop/kwin are 6.6.x in EPEL 10. Xwayland and mesa
-    # are needed for X11 client apps; pipewire + wireplumber are the audio stack.
-    # dbus-daemon provides /usr/bin/dbus-run-session on EL 10.
+    # Packages that are webtop-specific or not guaranteed by workstation-alma.
+    # No browser is installed here: Konqueror is the only browser in the base.
     dnf install -y \
-        plasma-workspace \
-        plasma-desktop \
-        kwin \
-        kdecoration \
-        plasma-breeze \
-        breeze-icon-theme \
-        polkit-kde \
-        konsole \
-        qt6-qtwayland \
-        xorg-x11-server-Xwayland \
-        libxcvt \
-        mesa-dri-drivers \
-        mesa-libEGL \
-        dejavu-sans-fonts \
-        pipewire \
-        wireplumber \
+        dbus-daemon \
+        dbus-tools \
+        xhost \
+        xorg-x11-xauth \
         pipewire-pulseaudio \
         pulseaudio-utils \
         alsa-utils \
-        dbus-daemon
+        vulkan-tools \
+        jq
+    dnf remove -y bluedevil bluez-obexd kinfocenter
 
-# Configure Alma webtop: core user, factory /etc sync, KDE defaults, XDG dirs, webtop.service, kwin caps
+# Configure Alma webtop: interposer symlink, core user, factory /etc sync, KDE defaults, XDG dirs, units, kwin caps
 [group('webtop')]
 configure-webtop-alma:
     #!/usr/bin/env bash
     set -euo pipefail
 
-    # Create `core` user (base image ships no user; `core` is normally provisioned
-    # by bootc-image-builder). Materialize video/render lines in /etc/group first
-    # because systemd-sysusers groups resolve via NSS but useradd/usermod validate
-    # against /etc/group directly. Refresh factory /etc account files so
-    # etc-overlay-sync.service does not discard `core` in container mode.
+    # Upstream ships the joystick interposer as a copy of the input one.
+    ln -sf selkies_input_interposer.so /usr/lib/selkies_joystick_interposer.so
+
+    # Create `core` user (workstation-alma ships no user; `core` is normally
+    # provisioned for disk images by build/config-img.toml). Materialize
+    # video/render lines in /etc/group first because systemd-sysusers groups
+    # resolve via NSS but useradd/usermod validate against /etc/group directly.
+    # Refresh factory /etc account files so etc-overlay-sync.service preserves
+    # `core` in container mode.
     if ! getent group core >/dev/null 2>&1; then
         groupadd -g 1000 core
     fi
@@ -1400,20 +1428,22 @@ configure-webtop-alma:
     grep -q '^video:'  /etc/group || echo 'video:x:39:'   >> /etc/group
     grep -q '^render:' /etc/group || echo 'render:x:105:' >> /etc/group
     usermod -aG video,render core
-    echo 'core:webtop' | chpasswd
+    usermod -p '!' core
     echo "core ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/core
+    chmod 0440 /etc/sudoers.d/core
     mkdir -p /usr/share/factory/etc/sudoers.d
     cp -a /etc/passwd /etc/group /etc/shadow /etc/gshadow /usr/share/factory/etc/
     cp -a /etc/sudoers.d/core /usr/share/factory/etc/sudoers.d/core
     rm -f /usr/share/factory/etc/machine-id
 
     # Seed streaming-friendly KDE defaults: disable screen locking, pick Breeze
-    # look-and-feel, and hide wl-clipboard helper windows from taskbar/switcher.
-    # Compositing is deliberately NOT disabled (KWin on Wayland stops producing
-    # frames when kwinrc turns it off).
+    # look-and-feel, disable bluedevil autoload, and hide wl-clipboard helper
+    # windows from taskbar/switcher. Compositing is deliberately NOT disabled
+    # (KWin 6.6 on Wayland stops producing frames when kwinrc turns it off).
     mkdir -p /home/core/.config
     printf '[Daemon]\nAutolock=false\n' > /home/core/.config/kscreenlockerrc
     printf '[KDE]\nLookAndFeelPackage=org.kde.breeze.desktop\n' > /home/core/.config/kdeglobals
+    printf '[Module-bluedevil]\nautoload=false\n' > /home/core/.config/kded6rc
     cat > /home/core/.config/kwinrulesrc << 'EOF'
     [General]
     count=1
@@ -1437,9 +1467,35 @@ configure-webtop-alma:
     # Selkies' dashboard uploads into $HOME/Desktop; create XDG dirs up front.
     mkdir -p /home/core/Desktop /home/core/Downloads /etc/webtop-alma
     chown -R core:core /home/core
-    chmod +x /usr/local/bin/start-webtop.sh /usr/local/bin/socket-activate-shim
-    systemctl enable webtop.service
+    chmod +x /usr/local/bin/start-webtop.sh \
+             /usr/local/bin/socket-activate-shim \
+             /usr/local/bin/webtop-appimage-run \
+             /usr/local/bin/webtop-gpu-report \
+             /usr/local/bin/webtop-nm-uplink \
+             /usr/local/bin/webtop-wait-tailscale
+
+    # Disable workstation display managers and mask container-inappropriate units.
+    systemctl disable plasmalogin.service 2>/dev/null || true
+    systemctl disable sddm.service 2>/dev/null || true
+    systemctl mask firewalld.service 2>/dev/null || true
+    systemctl mask systemd-zram-setup@.service 2>/dev/null || true
+    for unit in auditd.service audit-rules.service bootloader-update.service \
+                rtkit-daemon.service bluetooth.service zfs-mount.service \
+                zfs-share.service zfs-zed.service var-lib-nfs-rpc_pipefs.mount \
+                fwupd.service fwupd-refresh.timer udisks2.service; do
+        systemctl mask "$unit" 2>/dev/null || true
+    done
+    rm -f /usr/share/dbus-1/system-services/org.freedesktop.fwupd.service
+
+    systemctl enable \
+        webtop.service \
+        webtop-nm-uplink.service \
+        webtop-tailscale-first.service \
+        webtop-flatpak-appstream.service \
+        warp-svc.service
 
     # EPEL's kwin_wayland ships cap_sys_nice=ep. Rootless containers drop that
     # capability, causing execve to fail with EPERM even for root.
-    setcap -r /usr/bin/kwin_wayland /usr/bin/kwin_wayland_wrapper 2>/dev/null || true
+    for f in /usr/bin/kwin_wayland /usr/bin/kwin_wayland_wrapper; do
+        if [ -e "$f" ]; then setcap -r "$f" 2>/dev/null || true; fi
+    done

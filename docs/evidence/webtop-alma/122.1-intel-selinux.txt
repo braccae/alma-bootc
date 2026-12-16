@@ -1,0 +1,53 @@
+===== host =====
+the-freezer
+NAME="AlmaLinux"
+VERSION="10.2 (Lavender Lion)"
+Enforcing
+rootless=true driver=overlay runtime=crun
+===== image =====
+088acb9e573e30a0cd5077cd0f7f61ba52c8f9625c96f1878a84954082f5a4ff 12839861958
+===== host units =====
+enabled
+active
+MainPID=389694
+ActiveState=active
+SubState=running
+===== ingress =====
+LISTEN 0      4096                                127.0.0.1:3000       0.0.0.0:*   
+dashboard HTTP 200
+===== container =====
+webtop-alma Up 59 seconds 
+systemd
+LISTEN_FDS=1
+LISTEN_PID=1
+LISTEN_FDNAMES=webtop-alma.socket
+active
+===== session =====
+core     pipewire
+core     wireplumber
+core     selkies
+core     kwin_wayland
+core     kded6
+core     plasmashell
+===== audio =====
+User Name: core
+Server Name: PulseAudio (on PipeWire 1.4.11)
+Default Sink: auto_null
+===== network =====
+eth0:tun:connected:pod-uplink
+lo:loopback:connected (externally):lo
+tailscale0:tun:unmanaged:
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 0.021/0.021/0.021/0.000 ms
+===== gpu =====
+vainfo: Driver version: Intel iHD driver for Intel(R) Gen Graphics - 25.2.6 ()
+	deviceName         = Intel(R) Arc(tm) A380 Graphics (DG2)
+	deviceName         = llvmpipe (LLVM 21.1.8, 256 bits)
+===== browsers / flatpak =====
+konqueror-25.12.3-1.el10_2.x86_64
+package firefox is not installed
+package chromium is not installed
+package falkon is not installed
+flathub	https://dl.flathub.org/repo/
+===== selinux =====
+0
