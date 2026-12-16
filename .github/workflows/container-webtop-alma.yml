@@ -14,6 +14,7 @@ on:
       - "webtop-alma.container"
       - "rootfs/webtop-alma/**"
       - "build/plasma-nm/**"
+      - "build/cua-kwin-target-helper/**"
       - "build/justfile"
       - ".github/workflows/container-webtop-alma.yml"
       - ".github/workflows/_reusable-container-build.yml"

@@ -1262,6 +1262,77 @@ install-webtop-fedora-deps:
         xorg-x11-xauth \
         vulkan-tools
 
+# Build and install the optional Cua KWin target helper into KWin's effect plugin namespace
+[group('webtop')]
+install-cua-kwin-target-helper helper_dir="/tmp/cua-kwin-target-helper":
+    #!/usr/bin/env bash
+    # Builds the helper against this image's KWin/Qt/KF6 development files. The
+    # development packages are removed again in the same layer so only the
+    # compiled effect plugin (plus any ABI-matching runtime upgrades pulled in
+    # by dnf) remains in the image.
+    set -euo pipefail
+
+    HELPER_DIR="{{helper_dir}}"
+    DEV_PACKAGES=(
+        cmake
+        make
+        gcc-c++
+        pkgconf
+        pkgconf-pkg-config
+        extra-cmake-modules
+        kwin-devel
+        qt6-qtbase-devel
+        qt6-qtdeclarative-devel
+        kf6-kconfig-devel
+        kf6-kwindowsystem-devel
+        kf6-kglobalaccel-devel
+        kf6-kcoreaddons-devel
+        libdrm-devel
+        libepoxy-devel
+        wayland-devel
+        libxkbcommon-devel
+        mesa-libEGL-devel
+        mesa-libgbm-devel
+    )
+
+    pre_pkgs="$(mktemp)"
+    build_dir="$(mktemp -d)"
+    cleanup() {
+        rm -rf "$build_dir" "$pre_pkgs"
+    }
+    trap cleanup EXIT
+
+    rpm -qa --qf '%{NAME}\n' | sort -u > "$pre_pkgs"
+
+    # Install kwin itself too: if the distribution repo updates KWin, the
+    # upgraded runtime stays in the image so the helper matches it.
+    dnf install -y --setopt=install_weak_deps=False \
+        kwin "${DEV_PACKAGES[@]}"
+
+    cmake -S "$HELPER_DIR" -B "$build_dir" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "$build_dir" --parallel
+    cmake --install "$build_dir"
+
+    plugin="$(find /usr -path '*/kwin/effects/plugins/cua_kwin_target_helper.so' -type f -print -quit)"
+    if [ -z "$plugin" ]; then
+        echo "ERROR: cua_kwin_target_helper.so was not installed in KWin's effect plugin namespace" >&2
+        exit 1
+    fi
+    echo "Installed ${plugin}"
+
+    # Remove only the development packages this recipe added; packages that
+    # were already part of the base image are never removed.
+    remove_pkgs=()
+    for pkg in "${DEV_PACKAGES[@]}"; do
+        if ! grep -qx "$pkg" "$pre_pkgs"; then
+            remove_pkgs+=("$pkg")
+        fi
+    done
+    if [ "${#remove_pkgs[@]}" -gt 0 ]; then
+        dnf remove -y --setopt=clean_requirements_on_remove=true "${remove_pkgs[@]}"
+    fi
+
 # Install Selkies streaming server into a private /opt/selkies venv (via uv or python3 venv+pip)
 [group('webtop')]
 install-selkies version="2.1.0" use_uv="false":

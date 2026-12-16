@@ -362,6 +362,33 @@ copy while leaving `machine-id`, `hostname` and `resolv.conf` alone.
 
 ---
 
+## 9.1 Cua KWin target helper
+
+The `webtop-alma` image (and only this image) ships the optional **Cua KWin
+target helper** effect. The image builds it from
+[`build/cua-kwin-target-helper/`](../build/cua-kwin-target-helper/) against its
+own KWin/Qt/KF6 development files and installs exactly one plugin:
+
+```text
+/usr/lib64/qt6/plugins/kwin/effects/plugins/cua_kwin_target_helper.so
+```
+
+The helper exposes `org.cua.KWinTarget` while the effect is loaded and provides
+trusted KWin window identity/state metadata plus the protocol 2 input gate that
+binds Cua Driver's libei input to one exact window. It never creates, injects,
+or changes input, and exposes no window activation. The development packages
+used to compile it are removed in the same image layer.
+
+Enable and check it from the session with `cua-driver kwin-capture on` and
+`cua-driver kwin-capture status`; `cua-driver kwin-capture off` disarms the
+gate (through `CloseInput`) and unloads the effect. The helper is ABI-specific
+to the image's KWin/Qt build, so rebuild/replace the image after a KWin or Qt
+upgrade. See the helper's [README](../build/cua-kwin-target-helper/README.md)
+and opt-in container test (`build/cua-kwin-target-helper/tests/run.sh`) for the
+full protocol and gate test suite.
+
+---
+
 ## 10. Troubleshooting
 
 | Symptom | Cause / fix |

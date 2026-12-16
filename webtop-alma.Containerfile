@@ -54,6 +54,15 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-plasma-nm /tmp/plasma-nm-rpms && \
     just -f /tmp/build.justfile cleanup-dnf
 
+# --- Optional Cua KWin target helper (webtop-alma only) ---------------------
+# Built against this image's KWin/Qt/KF6 development files and installed as
+# KWin's cua_kwin_target_helper effect plugin. Not present in the Fedora
+# webtop, workstation, or workstation-alma images.
+RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    --mount=type=bind,source=build/cua-kwin-target-helper,target=/tmp/cua-kwin-target-helper \
+    just -f /tmp/build.justfile install-cua-kwin-target-helper /tmp/cua-kwin-target-helper && \
+    just -f /tmp/build.justfile cleanup-dnf
+
 # --- Selkies streaming server (from PyPI via uv; bundles web dashboard) -----
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-selkies 2.1.0 true
