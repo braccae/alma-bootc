@@ -19,9 +19,12 @@
 # Base image: published workstation-alma image. For a local build, pass
 # --build-arg BASE_IMAGE=localhost/workstation-alma:test.
 ARG BASE_IMAGE=ghcr.io/braccae/workstation-alma:workstation-alma
+# Use the smaller Alma base (which workstation-alma itself is built on) for
+# compile stages so buildah doesn't snapshot/commit the 13 GB desktop tree.
+ARG BUILDER_IMAGE=ghcr.io/braccae/alma:latest
 
 # --- Selkies native addons (input / webcam / fake udev) ---------------------
-FROM ${BASE_IMAGE} AS selkies-addons
+FROM ${BUILDER_IMAGE} AS selkies-addons
 
 ARG SELKIES_VERSION=2.1.0
 
@@ -30,7 +33,7 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile cleanup-dnf
 
 # --- plasma-nm: treat the container uplink as wired -------------------------
-FROM ${BASE_IMAGE} AS plasma-nm-builder
+FROM ${BUILDER_IMAGE} AS plasma-nm-builder
 
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     --mount=type=bind,source=build/plasma-nm,target=/tmp/plasma-nm \

@@ -1385,7 +1385,12 @@ build-plasma-nm-el10 patch_dir="/tmp/plasma-nm":
         sed -i '/^Release:/a Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec
     fi
     dnf builddep -y /tmp/rpmbuild/SPECS/plasma-nm.spec
-    rpmbuild -bb --nodeps --define "_topdir /tmp/rpmbuild" /tmp/rpmbuild/SPECS/plasma-nm.spec
+    rpmbuild -bb --nodeps \
+        --define "_topdir /tmp/rpmbuild" \
+        --define "debug_package %{nil}" \
+        /tmp/rpmbuild/SPECS/plasma-nm.spec
+    rm -rf /tmp/srpm /tmp/rpmbuild/BUILD /tmp/rpmbuild/BUILDROOT \
+           /tmp/rpmbuild/SOURCES /tmp/rpmbuild/SPECS /tmp/rpmbuild/SRPMS
 
 # Install webtop-specific packages on top of workstation-alma (no extra browser)
 [group('webtop')]

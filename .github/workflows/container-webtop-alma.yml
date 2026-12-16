@@ -43,4 +43,5 @@ jobs:
       rechunk: false
       free_disk_space: true
       use_btrfs_storage: true
+      disable_fuse_overlayfs: true
     secrets: inherit
