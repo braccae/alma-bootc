@@ -1379,7 +1379,7 @@ build-plasma-nm-el10 patch_dir="/tmp/plasma-nm":
     dnf download --source plasma-nm
     rpm -i --define "_topdir /tmp/rpmbuild" plasma-nm-*.src.rpm
     sed -i 's/^Release:.*/Release: 1%{?dist}.webtop1/' /tmp/rpmbuild/SPECS/plasma-nm.spec
-    cp "{{patch_dir}}/0001-plasma-nm-treat-tun-veth-as-wired-el10.patch" \
+    cp "{{patch_dir}}/0001-plasma-nm-treat-tun-veth-as-wired.patch" \
         /tmp/rpmbuild/SOURCES/0001-plasma-nm-treat-tun-veth-as-wired.patch
     if ! grep -q '^Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec; then
         sed -i '/^Release:/a Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec
