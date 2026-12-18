@@ -29,29 +29,18 @@ This project builds upon bootc-compatible base images to create customized, immu
 
 
 ### 5. Webtop (`webtop.Containerfile`)
-- **Purpose**: Fully-featured Fedora KDE desktop environment inside a systemd-managed container
-- **Key Features**:
-  - **Selkies (Pixelflux Wayland)** for high-performance WebRTC streaming on port 3000
-  - Runs **systemd** inside the container as PID 1 to orchestrate desktop and portal services cleanly
-  - Fully supports running in completely **unprivileged (non-privileged) mode** by stripping capabilities to bypass the kernel's `no_new_privs` restriction
-  - Out-of-the-box support for AMD/Intel GPU hardware acceleration passthrough
-
-> [!WARNING]
-> **EXPERIMENTAL**: The Webtop container is highly experimental. Many full desktop systems and applications do not currently function as expected. Specifically, launching **Steam**, deep desktop-container **networking**, and the **Software Center / Bazaar (Discover/flatpaks)** are currently unsupported and do not work.
-
-### 6. Webtop (Alma) (`webtop-alma.Containerfile`)
 - **Base**: `ghcr.io/braccae/workstation-alma:workstation-alma`
-- **Purpose**: AlmaLinux successor to the Fedora webtop. Rootless KDE Plasma 6 desktop streamed with Selkies 2.1, published through pasta on host port 30000.
+- **Purpose**: Rootless KDE Plasma 6 desktop streamed with Selkies 2.1, published through pasta on host port 30000.
 - **Key Features**:
   - Inherits Plasma 6.6.x, KWin, Discover, Flatpak, portals, PipeWire, VA-API/Vulkan and the base browser (Konqueror) from `workstation-alma`
   - Selkies 2.1 serves its own dashboard and websocket; no nginx front-end
   - systemd is PID 1; the rootless container starts at boot under the lingering host user and publishes `127.0.0.1:30000` → container `3000`
   - Pasta keeps a fixed container address (`192.0.2.2/24`) so NetworkManager and the tray indicator have a stable uplink
   - Patched `plasma-nm` and `webtop-nm-uplink.service` for the container network indicator; EL10-built Selkies input, V4L2 and fake-udev interposers
-  - Supports WebSockets (default) or WebRTC with Cloudflare TURN via `CF_TURN_ID`/`CF_TURN_KEY` or `/etc/webtop-alma/session.env`
-- See [docs/webtop-alma.md](docs/webtop-alma.md) for deployment, TURN, and troubleshooting details.
+  - Supports WebSockets (default) or WebRTC with Cloudflare TURN via `CF_TURN_ID`/`CF_TURN_KEY` or `/etc/webtop/session.env`
+- See [docs/webtop.md](docs/webtop.md) for deployment, TURN, and troubleshooting details.
 
-### 7. Workstation (Alma) (`workstation-alma.Containerfile`)
+### 6. Workstation (Alma) (`workstation-alma.Containerfile`)
 - **Base**: AlmaLinux bootc 10 (`ghcr.io/braccae/alma:latest`)
 - **Purpose**: Bare-bones KDE Plasma 6 GUI base for derived workstation variants — the AlmaLinux GUI base layer, not a full application bundle.
 - **Key Features**:
@@ -77,16 +66,14 @@ This project builds upon bootc-compatible base images to create customized, immu
 ├── workstation.Containerfile # Workstation image (Bazzite-based)
 ├── workstation-alma.Containerfile # Workstation image (AlmaLinux-based)
 ├── dockerhost.Containerfile  # Docker Host image
-├── webtop.Containerfile      # Desktop environment in container
-├── webtop-alma.Containerfile # AlmaLinux Selkies desktop in container
+├── webtop.Containerfile      # AlmaLinux Selkies desktop in container
 ├── rootfs/                   # Filesystem overlays
 │   ├── btrfs_config/        # Btrfs-specific configurations
 │   ├── common/              # Shared configurations
 │   ├── hci/                 # HCI-specific files
 │   ├── workstation/         # Workstation-specific files
 │   ├── workstation-alma/    # AlmaLinux workstation overlay (Flathub remote, ZRAM, polkit)
-│   ├── webtop/              # Desktop environment files
-│   └── webtop-alma/         # AlmaLinux Selkies session, units, and helpers
+│   └── webtop/              # Selkies session, units, and helpers
 ├── build/                    # Build artifacts
 ├── scripts/                  # Build and deployment scripts
 └── .github/                  # CI/CD workflows
@@ -136,7 +123,7 @@ podman build -f Containerfile -t my-alma:latest .
 podman build -f hci.Containerfile -t my-hci:latest .
 
 # Build Webtop image
-podman build -f webtop.Containerfile -t fedora-webtop:latest .
+podman build -f webtop.Containerfile -t localhost/webtop:latest .
 
 # Build Workstation (Alma) image
 podman build -f workstation-alma.Containerfile -t localhost/workstation-alma:latest .
@@ -149,46 +136,42 @@ You can run the container securely without the `--privileged` flag by passing `-
 
 ```bash
 podman run -d \
-  --name webtop-run \
+  --name webtop \
   --systemd=always \
+  --network 'pasta:--ns-ifname=eth0,--address=192.0.2.2,--netmask=24,--gateway=192.0.2.1' \
   --device /dev/dri \
   --device /dev/fuse \
+  --device /dev/net/tun \
   --cap-add SYS_ADMIN \
+  --cap-add NET_ADMIN \
   --security-opt seccomp=unconfined \
   --security-opt label=disable \
   --security-opt unmask=all \
-  --volume webtop-home:/home/webtop \
-  --volume webtop-flatpak:/var/lib/flatpak \
-  -p 3000:3000 \
-  localhost/fedora-webtop:latest
+  --shm-size 1g \
+  --pids-limit 8192 \
+  --volume webtop-var:/var \
+  --volume webtop-etc:/etc \
+  -p 127.0.0.1:30000:3000 \
+  ghcr.io/braccae/webtop:latest
 ```
 
 `/dev/dri` enables hardware capture/encode (omit it for software rendering).
 `/dev/fuse` + `SYS_ADMIN` + `seccomp=unconfined` + `label=disable` +
 `unmask=all` are required for Flatpak and FUSE AppImages. See [docs/webtop.md](docs/webtop.md) for GPU passthrough, Flatpak,
-AppImage and virgl details, and verify the result with
-`podman exec webtop-run webtop-gpu-report`.
+AppImage, TURN and virgl details, and verify the result with
+`podman exec webtop webtop-gpu-report`.
 
-After starting, navigate to `http://localhost:3000` in your web browser to access the interactive Fedora KDE desktop! All your custom desktop preferences, configurations, and files inside `/home/webtop` will be persisted!
+After starting, navigate to `http://127.0.0.1:30000` in your web browser to access the interactive KDE Plasma desktop. Sessions run as `core` inside the container; `/var` and `/etc` are persisted.
 
-#### 2. Running as a Systemd Service via Quadlet
-To manage the Webtop container automatically via systemd, copy the provided [webtop.container](webtop.container) file to your systemd Quadlet directory:
-
-* **System-wide**: `/etc/containers/systemd/`
-* **Rootless/User**: `~/.config/containers/systemd/`
-
-Once copied, reload the systemd daemon to automatically generate the transient service and start it:
+#### 2. Running as a Rootless User Quadlet with Systemd
+To manage the Webtop container automatically via systemd, copy the provided [webtop.container](webtop.container) file to your rootless Quadlet directory (`~/.config/containers/systemd/`), enable lingering, and start it:
 
 ```bash
-# For system-wide services:
-sudo systemctl daemon-reload
-sudo systemctl start webtop.service
-sudo systemctl enable webtop.service
-
-# For rootless/user-level services:
+mkdir -p ~/.config/containers/systemd
+install -m 0644 webtop.container ~/.config/containers/systemd/
+loginctl enable-linger "$USER"
 systemctl --user daemon-reload
-systemctl --user start webtop.service
-systemctl --user enable webtop.service
+systemctl --user enable --now webtop.service
 ```
 
 ### Deployment

@@ -1,418 +1,409 @@
-# Webtop: Flatpak, AppImage and GPU acceleration
+# Webtop: KDE Plasma streamed with Selkies
 
-The `webtop` image streams a KDE Plasma session with Selkies 2.1. Selkies/pixelflux
-owns the outer Wayland compositor (`wayland-1`), `kwin_wayland --xwayland` runs
-nested on it (`wayland-0` + Xwayland), and Plasma runs inside that session. A
-small nginx reverse proxy serves the dashboard and websocket on port 3000.
+`webtop` is a rootless Podman container built on
+[`workstation-alma`](../workstation-alma.Containerfile). It streams a KDE Plasma
+6.6.4 desktop with Selkies 2.1.
 
-Everything in this document is shipped with the image or with this repository.
-The image never downloads helper scripts at runtime; the only network activity is
-the normal package/app installation you perform yourself.
+The image adds no browser. **Konqueror is the only browser in the base image.**
+Flatpak and Discover are available if you want to install another browser or
+application yourself; nothing is installed automatically.
 
 ---
 
-## 1. Running the container
+## 1. Architecture
+
+```text
+host 127.0.0.1:30000  (pasta port forward)
+        │
+        ▼
+container :3000  Selkies (dashboard + /api/websockets)
+        │
+        └── webtop.service
+              └── selkies/pixelflux     (wayland-1)
+                    └── kwin_wayland    (wayland-0, Xwayland :0)
+                          └── plasmashell
+```
+
+- **Pasta ingress:** the host publishes `127.0.0.1:30000` and pasta forwards it
+  to container port 3000. The container keeps a fixed pasta address,
+  `192.0.2.2/24`, so `webtop-nm-uplink` and the network indicator see a stable
+  uplink.
+- **systemd is PID 1:** the image `ENTRYPOINT` is `/usr/lib/systemd/systemd`.
+- **No nginx:** Selkies 2.1 bundles its dashboard (`selkies/selkies_web`) and
+  serves it plus the websocket (`/api/websockets`) from the same aiohttp
+  listener.
+- **Audio:** PipeWire only. The session starts `pipewire`, `wireplumber` and
+  `pipewire-pulse`; there is no PulseAudio daemon. Selkies' pcmflux uses
+  PipeWire's PulseAudio compatibility socket.
+- **Networking:** NetworkManager gets ownership of the pasta uplink through
+  `webtop-nm-uplink.service`, and `plasma-nm` is rebuilt from the EPEL SRPM with
+  the Tun/Veth patch so the tray shows a wired connection.
+- **Flatpak:** Discover, Flathub and `xdg-desktop-portal-kde` are inherited from
+  `workstation-alma`. `49-webtop-flatpak.rules` lets the desktop user install
+  Flatpaks without a logind seat. No Flatpak application is installed by the
+  image.
+
+> The Unix-socket socket-activation variant is preserved on a separate feature
+> branch; this branch uses the pasta-published port.
+
+---
+
+## 2. Build
+
+The base image is `ghcr.io/braccae/workstation-alma:latest`. For a local build,
+build or load that image first and override `BASE_IMAGE`:
 
 ```bash
-podman run -d \
-  --name webtop \
-  --systemd=always \
-  --device /dev/dri \
-  --device /dev/fuse \
-  --device /dev/net/tun \
-  --cap-add SYS_ADMIN \
-  --cap-add NET_ADMIN \
-  --security-opt seccomp=unconfined \
-  --security-opt label=disable \
-  --security-opt unmask=all \
-  --shm-size 1g \
-  --volume webtop-var:/var \
-  --volume webtop-etc:/etc \
-  -p 3000:3000 \
+podman build -f workstation-alma.Containerfile -t localhost/workstation-alma:test .
+
+podman build -f webtop.Containerfile \
+    --build-arg BASE_IMAGE=localhost/workstation-alma:test \
+    -t localhost/webtop:test .
+```
+
+The build has three stages:
+
+| Stage | Purpose |
+| :--- | :--- |
+| `selkies-addons` | Builds the input, V4L2 and fake-udev interposers from the Selkies 2.1.0 `addons/` sources against EL10. |
+| `plasma-nm-builder` | Rebuilds the EPEL `plasma-nm` SRPM with the Tun/Veth patch. |
+| final | Adds the webtop-only packages, Selkies venv, patched `plasma-nm`, `core` user and session overlay. |
+
+Then lint:
+
+```bash
+podman run --rm --entrypoint bootc localhost/webtop:test container lint
+```
+
+---
+
+## 3. Install and run (rootless)
+
+Install the user quadlet:
+
+```bash
+mkdir -p ~/.config/containers/systemd
+install -m 0644 webtop.container ~/.config/containers/systemd/
+systemctl --user daemon-reload
+systemctl --user enable --now webtop.service
+```
+
+Enable lingering so the container starts at boot without a login:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+Open the dashboard:
+
+```bash
+curl --max-time 300 http://127.0.0.1:30000/
+```
+
+The first request may wait while the desktop cold starts (typically 10–60 s).
+Port 30000 is published on loopback; the container's Selkies listener is on
+port 3000.
+
+A plain `podman run` equivalent:
+
+```bash
+podman run -d --name webtop --systemd=always \
+  --network 'pasta:--ns-ifname=eth0,--address=192.0.2.2,--netmask=24,--gateway=192.0.2.1' \
+  --device /dev/dri --device /dev/fuse --device /dev/net/tun \
+  --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+  --security-opt seccomp=unconfined --security-opt label=disable \
+  --security-opt unmask=all --shm-size 1g --pids-limit 8192 \
+  -p 127.0.0.1:30000:3000 \
   ghcr.io/braccae/webtop:latest
 ```
 
-| Flag | Why |
-| --- | --- |
-| `--device /dev/dri` | GPU render node for capture/encode (AMD, Intel, virtio-gpu/virgl). Omit for software rendering. |
-| `--device /dev/fuse` | AppImage self-mounting. |
-| `--device /dev/net/tun` | WireGuard clients (Tailscale, Cloudflare WARP) create `tun`/`wireguard` interfaces inside the container netns. `NET_ADMIN` is already required for NetworkManager; rootless pasta allows these interfaces. |
-| `--cap-add SYS_ADMIN` | FUSE mounting (AppImages) needs it in the container's user namespace; `fusermount3` is setuid so the unprivileged session can use it. `--privileged` is **not** required. |
-| `--cap-add NET_ADMIN` | Lets NetworkManager own the pasta tap instead of only *assuming* it, so the desktop network indicator reports a real connection. See [Network indicator](#network-indicator). |
-| `--pids-limit=8192` | Headroom for the session's threads. Podman's default limit is 2048, and systemd caps `webtop.service` at 15% of that (307 tasks) unless the unit raises it. With the shipped unit the service is unbounded, but the container ceiling still applies. |
-| `--shm-size=1g` | CEF/Chromium (Steam, Discover, Bazaar) needs more than the 64 MB default `/dev/shm`; otherwise `steamwebhelper` crash-loops. For pods, pass `--shm-size=1g` to `podman pod create`. |
-| `--security-opt seccomp=unconfined` | `bwrap` must create user/PID namespaces (blocked by the default seccomp profile). |
-| `--security-opt label=disable` | `bwrap` cannot mount `devpts`/`proc` under the container SELinux label. |
-| `--security-opt unmask=all` | Podman's masked `/proc` paths prevent `bwrap` from mounting a fresh `/proc` inside its sandbox. |
-
-The same settings are in the [`webtop.container`](../webtop.container) quadlet
-(`AddDevice`, `AddCapability`, `SecurityLabelDisable`, volumes). That quadlet
-uses socket activation instead of `-p 3000:3000`; see
-[Socket activation](#socket-activation-native-rootless-ingress).
-
-Verify the graphics stack inside the running container:
+Remote access needs HTTPS or an SSH tunnel; browsers only expose the video
+decoder in a secure context:
 
 ```bash
-podman exec webtop webtop-gpu-report
+ssh -N -L 127.0.0.1:30000:127.0.0.1:30000 user@host
 ```
 
-### Remote access
+### 3.1 Dedicated host user (production)
 
-The dashboard uses `VideoDecoder`, which browsers only expose in a **secure
-context**. `http://localhost:3000` works, but a plain-HTTP visit to a remote
-host shows "This application requires a secure connection (HTTPS)". Either
-terminate HTTPS in front of the container or use an SSH tunnel:
+Run the container under its own rootless account, separate from the login user.
+On AlmaLinux, `video` and `render` can exist only through systemd-sysusers and
+are missing from `/etc/group`; `useradd` validates `/etc/group` directly, so
+materialize them first:
 
 ```bash
-ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 user@host
-# then browse http://127.0.0.1:3000
+sudo sh -c 'grep -q "^video:"  /etc/group  || echo "video:x:39:"   >> /etc/group'
+sudo sh -c 'grep -q "^render:" /etc/group  || echo "render:x:105:" >> /etc/group'
+sudo sh -c 'grep -q "^video:"  /etc/gshadow || echo "video:!::"    >> /etc/gshadow'
+sudo sh -c 'grep -q "^render:" /etc/gshadow || echo "render:!::"   >> /etc/gshadow'
+
+sudo useradd -m -s /bin/bash -G video,render webtop
+sudo passwd -l webtop
+sudo loginctl enable-linger webtop
+
+# Verify useradd allocated a rootless Podman range:
+grep '^webtop:' /etc/subuid /etc/subgid
 ```
 
-### Socket activation (native rootless ingress)
+Install the user quadlet into that account:
 
-Rootless Podman forwards published ports through pasta, a userspace TCP stack.
-A systemd socket avoids that path: `webtop.socket` binds the listener on the
-host, Podman passes the fd into the container (`LISTEN_FDS=1`,
-`LISTEN_PID=1`), and `/usr/local/bin/webtop-entrypoint` hands it to
-`systemd-socket-proxyd` before exec'ing systemd. Traffic goes
-host socket → kernel → proxy → Selkies, with no pasta hop.
+```bash
+sudo install -d -o webtop -g webtop \
+    /home/webtop/.config/containers/systemd
+sudo install -o webtop -g webtop -m 0644 \
+    webtop.container /home/webtop/.config/containers/systemd/webtop.container
+```
+
+Make the image available in the `webtop` user's rootless storage. If it was
+built under another account:
+
+```bash
+podman save --format oci-archive ghcr.io/braccae/webtop:latest \
+    | run0 --user webtop podman load
+```
+
+Then use `run0 --user webtop` for the user-manager operations. `run0` sets
+`XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` for the target user:
+
+```bash
+run0 --user webtop systemctl --user daemon-reload
+run0 --user webtop systemctl --user enable --now webtop.service
+run0 --user webtop podman ps
+```
+
+Stop any previous user's `webtop.service` first: both publish
+`127.0.0.1:30000`, so they cannot run at the same time.
+
+To roll back, stop the `webtop` user's service and re-enable the previous user's
+service. The image remains in both users' rootless storage until removed.
+
+> The host user is `webtop`; the desktop user inside the container is still
+> `core` (uid 1000). `run0 --user webtop` switches the host account only.
+
+
+---
+
+## 4. Flatpak and applications
+
+The image ships `flatpak`, the system Flathub remote, Discover's Flatpak backend
+and the portals. It installs no Flatpak application, including no browser.
+
+Install one yourself from the streamed desktop's Konsole:
+
+```bash
+sudo flatpak install -y flathub org.mozilla.firefox
+```
+
+or use Discover. Newly installed applications appear in the KDE menu because the
+launcher adds `/var/lib/flatpak/exports/share` to `XDG_DATA_DIRS`.
+
+Flatpak needs the quadlet's `SYS_ADMIN`, `SecurityLabelDisable`, `SeccompProfile=
+unconfined` and `unmask=all`. Without them `bwrap` fails with
+`Creating new namespace failed` or `Can't mount proc on /proc`.
+
+---
+
+## 5. Audio (PipeWire)
+
+The session runs PipeWire only:
+
+```bash
+podman exec -u core -e XDG_RUNTIME_DIR=/run/user/1000 \
+    webtop pactl info
+```
+
+Expected: `Server Name: PulseAudio (on PipeWire 1.4.x)`. There is no PulseAudio
+daemon in the image. `pulseaudio-utils` is installed only for `pactl`;
+`pipewire-pulseaudio` provides the compatibility server that Selkies uses.
+
+---
+
+## 5.1 Transport: WebSockets vs WebRTC and Cloudflare TURN
+
+Two transports are available:
+
+- `websockets` (default): dashboard and stream share `/api/websockets` on port
+  3000. Simple through a reverse proxy, but some Cloudflare Tunnel paths show
+  decoder corruption (green frames) or frequent reconnects.
+- `webrtc`: generally smoother through the Cloudflare tunnel, but media needs a
+  TURN server. Selkies has native Cloudflare TURN support.
+
+Edit `/etc/webtop/session.env` inside the container (or the persisted
+`/etc` volume), then restart the session unit:
+
+```bash
+run0 --user webtop podman exec -it webtop \
+    vi /etc/webtop/session.env
+run0 --user webtop podman exec webtop systemctl restart webtop.service
+```
+
+The template contains the commented block:
 
 ```ini
-# ~/.config/systemd/user/webtop.socket
-[Unit]
-Description=Webtop WebUI socket
-
-[Socket]
-ListenStream=127.0.0.1:3000
-# For a host reverse proxy instead:
-# ListenStream=%t/webtop-web.sock
-# SocketMode=0600
-
-[Install]
-WantedBy=sockets.target
+#SELKIES_MODE=webrtc
+#SELKIES_ENABLE_CLOUDFLARE_TURN=true
+#SELKIES_CLOUDFLARE_TURN_TOKEN_ID=
+#SELKIES_CLOUDFLARE_TURN_API_TOKEN=
+#SELKIES_USE_BROWSER_CURSORS=false
 ```
 
-The container unit must reference the socket, use the entrypoint, and must
-**not** publish 3000 or install itself:
+Get the token ID and API token from a Cloudflare TURN key
+(<https://developers.cloudflare.com/calls/turn/>). Keep the file mode `0600`;
+the API token is a secret and must not be committed.
+
+If you prefer to keep the secret on the quadlet instead, add it to the
+`[Container]` section:
 
 ```ini
-# ~/.config/containers/systemd/webtop.container (changes only)
-[Unit]
-Requires=webtop.socket
-After=webtop.socket
-
-[Container]
-Network=pasta:--ns-ifname=eth0,--address=192.0.2.2/24,--gateway=192.0.2.1
-Entrypoint=/usr/local/bin/webtop-entrypoint
-PodmanArgs=--hostname=webtop --pull=never --systemd=always --security-opt=unmask=all
-# no PublishPort, no [Service] Restart=, no [Install]
+Environment=CF_TURN_ID=<token-id>
+Environment=CF_TURN_KEY=<api-token>
 ```
+
+`webtop.service` passes those two variables through and `start-webtop.sh` maps
+them to `SELKIES_CLOUDFLARE_TURN_TOKEN_ID` / `SELKIES_CLOUDFLARE_TURN_API_TOKEN`,
+sets `SELKIES_ENABLE_CLOUDFLARE_TURN=true`, and selects WebRTC unless
+`SELKIES_MODE` is set explicitly in `session.env`. Recreate the container after
+changing the quadlet:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now webtop.socket
-# first connect cold-boots the desktop (~30-60 s); the request is queued
-curl --max-time 300 http://127.0.0.1:3000/
+systemctl --user restart webtop.service
 ```
 
-Keep `Restart=` off the container unit: when the desktop exits, the next
-connection starts it again. `PodmanArgs=--pull=never` keeps the cold start from
-checking the registry. If the browser gives up before the session reaches
-`8082`, a refresh after boot is served normally.
-
-For a Caddy/nginx edge, replace `ListenStream` with the Unix socket. The socket
-file is created by the host's systemd, not by the container, so there is no
-bind-mounted socket for SELinux to label; the container only inherits the fd.
-Everything else in `webtop.container` (devices, caps, volumes) is unchanged.
+If the cursor disappears under WebRTC, try
+`SELKIES_USE_BROWSER_CURSORS=false` (canvas-rendered cursor) or
+`SELKIES_ENABLE_CURSORS=true` (the default).
 
 ---
 
-## 2. Flatpak
+## 6. GPU and VA-API
 
-The image ships `flatpak`, the system-wide `flathub` remote and the desktop
-portals (`xdg-desktop-portal`, `-kde`, `-gtk`). The session's `XDG_DATA_DIRS`
-includes the Flatpak export directories, so installed applications appear in the
-KDE menu.
+Pass `/dev/dri`:
 
-```bash
-# inside the container (system install; needs root)
-podman exec -it webtop sudo flatpak install -y flathub org.kde.kcalc
-
-# or from the streamed desktop's Konsole
-sudo flatpak install -y flathub org.kde.kcalc
-flatpak run org.kde.kcalc
+```ini
+AddDevice=/dev/dri
 ```
 
-### VPN clients (Tailscale, WARP)
-
-Both clients are installed and can run at the same time (verified with both
-`tailscale0` and `CloudflareWARP` up).
-
-* Pass `--device /dev/net/tun` (the quadlet does). Rootless pasta owns the
-  netns, so `NET_ADMIN` is enough to create the interfaces.
-* Keep **IPv6 enabled**. WARP's Onoma DNS binds an IPv6 address; with
-  `net.ipv6.conf.all.disable_ipv6=1` Connect aborts with
-  `OnomaDnsServerError(SocketBind ... Cannot assign requested address)`.
-* The image links `/usr/sbin/nft` and `/usr/sbin/tailscaled` because both
-  clients hardcode the `/usr/sbin` paths while Fedora installs them in
-  `/usr/bin`.
-* Tailscale: enabled, starts as `tailscale0`; authenticate once with
-  `tailscale up` (or `--authkey`).
-* WARP: daemon enabled; register once with `warp-cli registration new` (or a
-  token), then `warp-cli connect`. With a Teams registration the tunnel
-  protocol is policy-controlled (MASQUE); WARP works once IPv6 is enabled.
-* WARP rewrites `/etc/resolv.conf` to its DoH resolver. Before the WARP tunnel
-  has a usable IPv6 route, that resolver can return only AAAA addresses for
-  `controlplane.tailscale.com`, so `tailscaled` fails to fetch its control key
-  and stays offline. `webtop-tailscale-first.service` runs before `warp-svc`
-  and waits up to 30 s for Tailscale to report online, so both clients connect
-  on a cold boot.
-
-A LAN-routable address still requires rootful macvlan; these give 100.x /
-172.16.x overlay IPs.
-
-### Persistence (bootc layout)
-
-The image is built from a bootc base, so the root filesystem is read-only,
-`/home` is a symlink to `/var/home`, and only `/var` and `/etc` are writable.
-Persist exactly those two volumes:
-
-* `/var` → home (`/var/home`), system Flatpak installs, the AppStream cache,
-  WARP registration, container state and logs.
-* `/etc` → configuration. `etc-overlay-sync.service` seeds `/etc` from
-  `/usr/share/factory/etc` at boot and merges image updates into the persisted
-  copy, while leaving runtime-owned files (`machine-id`, `hostname`,
-  `resolv.conf`) alone.
-
-Do not mount a separate `/home` volume: it shadows `/var/home` and breaks the
-bootc layout.
-
-Without `--cap-add SYS_ADMIN` + `--security-opt label=disable` Flatpak fails at
-launch with:
-
-```text
-bwrap: Creating new namespace failed: Operation not permitted
-```
-
-### Verification
-
-1. `flatpak install -y flathub org.kde.kcalc`
-2. Launch it from the KDE menu (or `flatpak run org.kde.kcalc`).
-3. The calculator window must render in the streamed desktop.
-4. Restart the container (`podman restart webtop`) and confirm the app is still
-   listed and still launches.
-
----
-
-## 3. AppImage
-
-`libfuse.so.2`, `fuse3` and `fusermount3` are shipped. Use the wrapper so the
-AppImage still starts when FUSE is not available:
-
-```bash
-webtop-appimage-run ~/Downloads/My.AppImage --some-flag
-```
-
-The wrapper mounts through FUSE when `/dev/fuse` exists and otherwise re-executes
-the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1` (slower start, no self-mount).
-
-Direct execution also works when the container has `/dev/fuse`:
-
-```bash
-chmod +x ~/Downloads/My.AppImage
-~/Downloads/My.AppImage
-```
-
----
-
-## 4. GPU acceleration
-
-### AMD / Intel passthrough
-
-Pass the render node and make sure the container user can read it:
-
-```bash
-podman run ... --device /dev/dri ...
-```
-
-`renderD*` is usually mode `0666`; `card*` is `0660` and group-owned, so if KWin
-cannot open it add the host render group with `--group-add keep-groups` (rootless)
-or the numeric group id.
-
-The image already ships the drivers relevant to this:
-
-* `radeonsi_dri.so` / `radeonsi_drv_video.so` (AMD OpenGL + VA-API)
-* `iHD_drv_video.so` from `libva-intel-media-driver` (Intel Arc/Gen VA-API)
-* `virtio_gpu_dri.so` / `virtio_gpu_drv_video.so` (QEMU virtio-gpu / virgl)
-* `mesa-vulkan-drivers`, `vulkan-loader`, `vulkan-tools`
-* `libva`, `libva-utils` (`vainfo`)
-
-Selkies selects hardware encoding automatically when a render node exists; the
-launcher only sets `SELKIES_USE_CPU=true` when `/dev/dri/renderD128` is absent.
-Look for `no hardware encoder opened` in `/tmp/webtop.log` to confirm a fallback
-to software encoding.
-
-For ROCm/OpenCL workloads, additionally pass `/dev/kfd`:
-
-```bash
-podman run ... --device /dev/dri --device /dev/kfd ...
-```
-
-### Verify
+Verify:
 
 ```bash
 podman exec webtop webtop-gpu-report
 ```
 
-Expected on a working AMD setup: `renderD128 (read/write)`, a `radeonsi` Vulkan
-device, and `VAProfileH264…`/`VAProfileHEVC…` entries. On Intel Arc/Gen the
-VA-API line reads `Driver version: Intel iHD driver …` instead. `llvmpipe` /
-`virtio_gpu` means software rendering.
+- Intel: `Driver version: Intel iHD driver ...`
+- AMD: `radeonsi` / Mesa, with `VAProfileH264...` and `VAProfileHEVC...`
+- `llvmpipe` means software rendering; check that the render node was passed and
+  is readable.
 
-### virgl (QEMU)
+> [!NOTE]
+> EL10 does not package Mesa's AMD VA-API driver (`mesa-va-drivers`). On AMD,
+> KWin/OpenGL/Vulkan use `radeonsi`/RADV, but Selkies' pixelflux cannot open a
+> VA-API driver and falls back to CPU encoding
+> (`No hardware encoder on render node 0`). Flatpak runtimes can still provide
+> their own VA-API driver inside the sandbox. Intel (iHD) hardware encoding works.
 
-virgl gives a VM an accelerated virtio-gpu render node. Launch QEMU with a GL
-display and the virtio-gpu-gl device, e.g.:
 
-```bash
-qemu-system-x86_64 \
-  -enable-kvm -m 8192 -smp 4 \
-  -device virtio-vga-gl \
-  -display egl-headless,rendernode=/dev/dri/renderD128 \
-  -drive file=webtop.qcow2,if=virtio,format=qcow2
-```
-
-or, for an interactive window on a machine with a GPU:
-
-```bash
-qemu-system-x86_64 -enable-kvm -m 8192 -smp 4 \
-  -device virtio-vga-gl -display gtk,gl=on \
-  -drive file=webtop.qcow2,if=virtio,format=qcow2
-```
-
-Requirements: `virglrenderer` on the host, a host GPU, and `-device virtio-vga-gl`
-(not plain `virtio-vga`). Inside the guest, `dmesg | grep virtio_gpu` should show
-`+virgl`, and the webtop container started with `--device /dev/dri` then reports a
-`virtio_gpu`/virgl renderer instead of `llvmpipe` in `webtop-gpu-report`.
+Selkies selects hardware encoding when `/dev/dri/renderD128` exists; otherwise
+the launcher sets `SELKIES_USE_CPU=true`. Check `/tmp/webtop.log` for
+`no hardware encoder opened`.
 
 ---
 
-## 5. Known limitations
+## 7. VPN clients
 
-### Multi-monitor / "Add screen"
+`tailscaled` and `warp-svc` are enabled. The quadlet passes `/dev/net/tun` and
+`NET_ADMIN`.
 
-The session runs KWin nested on Selkies' built-in compositor. Adding a display
-asks KWin for a `zkde_screencast_unstable_v1` virtual output, and KWin refuses
-it when it is nested (`virtual screen 'SELKIES-2' refused: Could not find
-output`). The screen-settings section is therefore hidden in the dashboard
-instead of offering a button that always errors.
+- Tailscale: authenticate once with `tailscale up` (or `--authkey`).
+- WARP: register once with `warp-cli registration new` (or a token), then
+  `warp-cli connect`. Registration lives in `/var` and persists.
+- `webtop-tailscale-first.service` runs before `warp-svc` and waits up to 30 s
+  for Tailscale to come online, because WARP's DoH resolver can return AAAA-only
+  answers before its IPv6 route exists.
+- Keep IPv6 enabled; WARP's Onoma DNS binds an IPv6 address.
 
-Alternatives that were evaluated:
+---
 
-* Point Selkies at KWin with `--wayland-host-display=wayland-0` and run KWin
-  with `--virtual`: Selkies still starts and captures its own `wayland-1`
-  compositor, so the stream shows an empty surface. Not viable as-is.
-* Use a labwc session compositor with the linuxserver IPC patch
-  (`labwc.sock`), which is what the `ADD_SCREEN` path expects. This was tested
-  (Phase 0, wlroots 0.19.3 + labwc 0.9.7 + Selkies patches): `ADD_SCREEN`
-  succeeds and a second capture starts, but the second screen stays black.
-  KWin's Wayland backend creates exactly one host toplevel (`--output-count`)
-  and never creates one for an output added later, so the new labwc output can
-  only show an empty desktop. labwc outputs also leak (`WL-2`…`WL-6`) because
-  Selkies bookkeeping queries KWin, which cannot see them. Keeping KWin nested
-  under any compositor therefore cannot give a usable second screen.
+## 8. Persistence
 
-### Network indicator
-
-The tray icon and the `plasma-nm` popup follow NetworkManager's device state.
-Inside a rootless container the uplink is a pasta **tap** (`type tun`, and a
-`veth` in rootful/netavark pods). Stock Plasma 6 (plasma-nm 6.7.5) ignores both
-device types, so it draws the "unavailable" icon (monitor with a red cross) even
-when traffic works.
-
-The image fixes this in two parts:
-
-1. **NetworkManager takes ownership of the uplink.** `webtop-nm-uplink.service`
-   creates a `pod-uplink` profile (`type tun`, `mode tap`) for the interface
-   carrying the default route and activates it at boot, using the address pasta
-   already assigned. `NET_ADMIN` is required for that activation. With it,
-   `nmcli` reports `eth0 tun connected pod-uplink`, `PrimaryConnection` is set,
-   and `nmcli networking connectivity` is `full`.
-2. **plasma-nm understands the uplink.** The image rebuilds the Fedora
-   `plasma-nm` SRPM with
-   [`build/plasma-nm/0001-plasma-nm-treat-tun-veth-as-wired.patch`](../build/plasma-nm/0001-plasma-nm-treat-tun-veth-as-wired.patch),
-   which renders `Tun`/`Veth` devices with the wired icon and includes them in
-   the popup.
-
-The profile is activated explicitly because NM refuses to autoconnect over an
-interface it only *assumed* (upstream `nm-policy.c` allows that for loopback
-only). No DHCP is used: pasta's DHCP server does not reliably answer after NM
-flushes the link, so the service reads the current address/gateway from the tap
-and writes a static profile on every boot.
-
-Give the pasta interface a stable name and add the capability to the container
-(`webtop.container` is standalone; `webtop.socket` provides the ingress):
+The image follows the bootc layout: `/home` is a symlink to `/var/home`, and only
+`/var` and `/etc` are writable. The quadlet persists exactly those:
 
 ```ini
-# webtop.container
-[Container]
-Network=pasta:--ns-ifname=eth0,--address=192.0.2.2/24,--gateway=192.0.2.1
-AddCapability=NET_ADMIN
+Volume=webtop-var:/var
+Volume=webtop-etc:/etc
 ```
 
-`--address`/`--gateway` give each container its own identity instead of
-copying the host address into every namespace. `192.0.2.0/24` is RFC 5737
-TEST-NET-1, reserved for documentation, so it cannot collide with a real LAN,
-Podman's rootless/netavark bridges (`10.88.0.0/16`, `10.89.0.0/16`), WARP
-(`172.16.0.0/12`, `10.64.0.0/24`) or Tailscale (`100.64.0.0/10`). Use `.2`,
-`.3`, … per container with `.1` as the gateway. The address is local to the
-container's network namespace: pasta still translates egress to the host
-address, and nothing on the LAN can dial it — publish a port or use
-`webtop.socket` for inbound access.
-
-On a plain `podman run`,
-`--network pasta:--ns-ifname=eth0,--address=192.0.2.2/24,--gateway=192.0.2.1 --cap-add NET_ADMIN`
-has the same effect. Without `NET_ADMIN` the service logs a warning, leaves the
-container's original networking untouched, and the icon stays "unavailable".
-
-Verify inside the container:
-
-```bash
-podman exec webtop nmcli device status          # eth0 tun connected pod-uplink
-podman exec webtop nmcli networking connectivity # full
-podman exec webtop curl -sI https://flathub.org
-```
-
-`ping` also needs `NET_RAW`, which is in Podman's default rootless capability
-set. Explicit DNS (`DNS=1.1.1.1` on the pod) is still recommended when the host
-resolver is not reachable from the container netns. The image sets
-`dns=none`, so NM leaves the container's `/etc/resolv.conf` alone.
+Do **not** mount a separate `/home` volume; it shadows `/var/home` and breaks the
+layout. `etc-overlay-sync.service` seeds `/etc` from
+`/usr/share/factory/etc` at boot and merges image updates into the persisted
+copy while leaving `machine-id`, `hostname` and `resolv.conf` alone.
 
 ---
 
-## 6. Troubleshooting
+## 9. Known limitations
+
+- **Multi-monitor / "Add screen":** the session runs KWin nested on Selkies'
+  compositor. KWin refuses the `zkde_screencast_unstable_v1` virtual output when
+  nested, so the dashboard's screen-settings section is hidden.
+- **Network indicator:** requires `webtop-nm-uplink.service` and the patched
+  `plasma-nm`. Without `NET_ADMIN` the service logs a warning and leaves
+  networking untouched.
+- **Only Konqueror is preinstalled.** Install a Flatpak browser manually if you
+  need one.
+- **Info Center is not installed; fwupd is disabled.** `kinfocenter` is removed.
+  EL10's `shim-x64` requires the virtual `dbxtool` provide from `fwupd`, so the
+  `fwupd` package remains, but `fwupd.service`, `fwupd-refresh.timer` and the
+  D-Bus activation file are disabled. Firmware updates are not available in a
+  container. Discover remains available for Flatpak apps.
+- **Remote access:** plain HTTP shows "requires a secure connection" for the
+  video decoder; terminate HTTPS or use an SSH tunnel.
+
+---
+
+## 9.1 Cua KWin target helper
+
+The `webtop` image ships the optional **Cua KWin
+target helper** effect. The image builds it from
+[`build/cua-kwin-target-helper/`](../build/cua-kwin-target-helper/) against its
+own KWin/Qt/KF6 development files and installs exactly one plugin:
+
+```text
+/usr/lib64/qt6/plugins/kwin/effects/plugins/cua_kwin_target_helper.so
+```
+
+The helper exposes `org.cua.KWinTarget` while the effect is loaded and provides
+trusted KWin window identity/state metadata plus the protocol 2 input gate that
+binds Cua Driver's libei input to one exact window. It never creates, injects,
+or changes input, and exposes no window activation. The development packages
+used to compile it are removed in the same image layer.
+
+Enable and check it from the session with `cua-driver kwin-capture on` and
+`cua-driver kwin-capture status`; `cua-driver kwin-capture off` disarms the
+gate (through `CloseInput`) and unloads the effect. The helper is ABI-specific
+to the image's KWin/Qt build, so rebuild/replace the image after a KWin or Qt
+upgrade. See the helper's [README](../build/cua-kwin-target-helper/README.md)
+and opt-in container test (`build/cua-kwin-target-helper/tests/run.sh`) for the
+full protocol and gate test suite.
+
+---
+
+## 10. Troubleshooting
 
 | Symptom | Cause / fix |
-| --- | --- |
-| First `webtop.socket` connection hangs or resets | The desktop is cold-booting; the request is queued until Selkies binds `127.0.0.1:8082`. Wait for the boot and refresh. `systemctl --user status webtop.socket webtop.service`, and check `ss -ltn` shows the user systemd on port 3000 rather than pasta. |
-| Tailscale shows `offline` after a cold boot while WARP is connected | WARP's DoH resolver returned AAAA-only addresses before its IPv6 route existed, so `tailscaled` could not fetch its control key. `webtop-tailscale-first.service` delays `warp-svc` until Tailscale is online; if it still happens, run `warp-cli disconnect; systemctl restart tailscaled; tailscale up; warp-cli connect`. |
-| `webtop.service` starts at boot without the socket fd | The container unit still has `[Install]` or `Restart=always`. Remove both, `systemctl --user daemon-reload`, then let the socket start it on the first connection. |
-| `bwrap: Creating new namespace failed` | Missing `--cap-add SYS_ADMIN`. |
-| `bwrap: Can't mount devpts … Permission denied` | Missing `--security-opt label=disable`. |
-| `bwrap: Can't mount proc on /proc: Operation not permitted` | Missing `--security-opt seccomp=unconfined` or `--security-opt unmask=all`. |
-| `bwrap: Creating new namespace failed: Operation not permitted` | Missing `--security-opt seccomp=unconfined`. |
-| AppImage: `failed to open … fuse` | Missing `--device /dev/fuse`; the wrapper falls back to extract-and-run. |
-| `webtop-gpu-report` shows `llvmpipe` | No usable render node (software VM, or `/dev/dri` not passed). |
-| Network icon shows a red cross | Missing `NET_ADMIN`, or the uplink is not named `eth0` (`Network=pasta:--ns-ifname=eth0`). Check `podman exec webtop nmcli device status` and `journalctl -u webtop-nm-uplink`. |
-| Panel stops updating but windows still open/close | The session ran out of threads: `QThread::start: Thread creation error (Resource temporarily unavailable)` in the journal, and `systemctl show webtop -p TasksMax` low. The shipped unit sets `TasksMax=infinity`; the deployment must also raise the container limit (`PidsLimit=8192` or `--pids-limit=8192`). |
-| `This session streams H.265 video, which this browser cannot decode` | The default encoder is H.264. If `SELKIES_ENCODER` is overridden to include `h265enc`, the client must support HEVC; remove it to restore H.264. |
-| `cardwired.service` restart loop | Bazzite's Cardwire daemon needs eBPF/LSM and cannot run in the container (`CardwireEbpfError(LSMNotEnabled)`). The image disables it; re-enabling only restores the restart loop. |
-| `ping: socket: Operation not permitted` | Fedora's `ping` has no file capabilities and the container's `ping_group_range` is `65534` only. The image sets `cap_net_raw+ep` on `/usr/bin/ping`; if a deployment strips capabilities (e.g. `--security-opt no-new-privileges`), restore it or use `sudo ping`/`curl` for reachability. |
-| `sudo: pam_open_session: Permission denied` | Rootless user namespaces lack `CAP_SYS_RESOURCE`, so the stock `/etc/pam.d/sudo` `pam_limits.so` session line fails. The launcher removes that line at boot; `run0` also works. |
-| `warp-cli status` → `Unable … Registration Missing` | The daemon is enabled by the image, but a WARP registration lives in `/var` and is per-deployment. Run `warp-cli registration new` (or `warp-cli registration token …`) once. |
-| Steam exits at `surface_linux.cpp … glXChooseVisual failed` | The Steam runtime needs `/sbin/ldconfig`; Fedora 44 ships `/usr/bin/ldconfig` only. The image creates `/usr/sbin/ldconfig`; keep it when rebasing. |
-| Bazaar shows empty catalog sections / "No Applications Found" | Flatpak AppStream metadata is missing or stale. The image runs `webtop-flatpak-appstream.service` at boot; force it with `flatpak update --appstream` and restart Bazaar. |
-| Discover says "Application deployment is not enabled for this user" / install fails | The container has no logind session, so Fedora's Flatpak polkit rule (`subject.active && subject.local && wheel`) does not match. The image ships `49-webtop-flatpak.rules` and starts the agent from `/usr/libexec/kf6/`. Check with `pkcheck --action-id org.freedesktop.Flatpak.app-install --process $$`. |
-| `org.freedesktop.secrets` missing / KWallet prompt | The session starts `kwalletd6` and `ksecretd` (the KDE Secret Service compatibility daemon). The first secret store may prompt once to create the `kdewallet` wallet; choose the classic (blowfish) option. |
-| No `VAProfile…` lines | Host GPU does not expose VA-API (e.g. virtio-gpu without virgl). |
-| Flatpak app missing from the menu | Install it, then log out/in of the session (KDE rebuilds the menu on `kbuildsycoca6`). |
+| :--- | :--- |
+| First connection hangs, then resets | Desktop is cold-booting; wait and refresh. Check `systemctl --user status webtop.service` and `podman ps`. |
+| Container does not start at boot | Ensure `loginctl enable-linger "$USER"` and `systemctl --user enable webtop.service`; the quadlet has `[Install] WantedBy=default.target`. |
+| `127.0.0.1:30000` connection refused | Check `ss -ltn | grep 30000`, `podman ps` shows `127.0.0.1:30000->3000/tcp`, and `systemctl --user restart webtop.service`. |
+| `bwrap: Creating new namespace failed` | Missing `--cap-add SYS_ADMIN` or `--security-opt seccomp=unconfined`. |
+| `bwrap: Can't mount proc on /proc` | Missing `--security-opt unmask=all`. |
+| `bwrap: Can't mount devpts ... Permission denied` | Missing `--security-opt label=disable`. |
+| `webtop-gpu-report` shows `llvmpipe` | No usable render node; pass `/dev/dri`. |
+| Network icon shows a red cross | Missing `NET_ADMIN`, or the uplink is not `eth0`; check `nmcli device status` and `journalctl -u webtop-nm-uplink`. |
+| Panel freezes with a browser open | `TasksMax`/pids limit; the unit sets `TasksMax=infinity` and the quadlet `PidsLimit=8192`. |
+| `ping: socket: Operation not permitted` | Keep `50-webtop-ping.conf`; verify `sysctl net.ipv4.ping_group_range`. |
+| `kwallet` prompt / no `org.freedesktop.secrets` | The session starts `kwalletd6` and `ksecretd` from `kf6-kwallet`; the first store may prompt once. |
+| `org.freedesktop.fwupd` / GDBus error from Info Center | `kinfocenter` is not installed; `fwupd` remains only for the `shim-x64` `dbxtool` provide, with its service/D-Bus activation masked. Discover remains for Flatpak. |
+| WebSocket stream shows green/corrupt frames or reconnects through Cloudflare | Prefer WebRTC with Cloudflare TURN (`SELKIES_MODE=webrtc`, `SELKIES_ENABLE_CLOUDFLARE_TURN=true`). As a WebSocket fallback try `SELKIES_ENCODER=vp8enc` or `SELKIES_USE_CPU=true`. |
+| Mouse cursor disappears under WebRTC | Try `SELKIES_USE_BROWSER_CURSORS=false` (canvas cursor) or ensure `SELKIES_ENABLE_CURSORS=true` (default). |
+| Flatpak install fails with authorization error | Check `49-webtop-flatpak.rules` and `pkcheck --action-id org.freedesktop.Flatpak.app-install --process $$`. |

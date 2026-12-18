@@ -2,9 +2,9 @@
 # Run an AppImage inside the streamed webtop session.
 #
 # AppImages mount themselves through FUSE. The container needs /dev/fuse and
-# CAP_SYS_ADMIN for that (see docs/webtop.md); when FUSE is unavailable this
-# wrapper falls back to AppImage's extract-and-run mode so the application still
-# starts. No helper is downloaded at runtime.
+# CAP_SYS_ADMIN for that (see docs/webtop.md); when FUSE is unavailable
+# this wrapper falls back to AppImage's extract-and-run mode so the application
+# still starts. No helper is downloaded at runtime.
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then

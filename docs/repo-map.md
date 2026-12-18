@@ -50,9 +50,11 @@ rootfs/
 │   └── usr/lib/ostree/prepare-root.conf
 ├── webtop/                     # Containerized desktop environment overlay
 │   ├── etc/
-│   │   ├── nginx/conf.d/       # WebRTC reverse proxy configuration
-│   │   └── systemd/system/     # webtop.service systemd unit
-│   └── usr/local/bin/          # KWin Wayland startup and Selkies patch scripts
+│   │   ├── NetworkManager/     # Container DNS configuration
+│   │   ├── polkit-1/           # Flatpak authorization rule
+│   │   ├── systemd/system/     # webtop.service and container helper units
+│   │   └── webtop/             # Session environment defaults
+│   └── usr/local/bin/          # Session launcher, networking, GPU and VPN helpers
 ├── workstation/                # Bazzite desktop workstation overlay
 │   ├── etc/systemd/            # ZRAM generator memory compression configuration
 │   ├── usr/lib/ostree/         # Workstation-specific prepare-root.conf
@@ -69,7 +71,7 @@ rootfs/
 ## Overlay Layering Semantics
 
 ### 1. `rootfs/common/` (Shared Base Overlay)
-- **Target**: Shared across all AlmaLinux-derived images (base, dx, dockerhost, hci, k3s) and imported by `webtop`.
+- **Target**: Shared across all AlmaLinux-derived images (base, dx, dockerhost, hci, k3s) and inherited by `workstation-alma` and its derivatives, including `webtop`.
 - **Purpose**: Establishes standard administrative policies:
   - SSH configuration: enforces Ed25519 authentication, disables root password logins, sets up persistent host keys (`/etc/ssh/sshd_config.d/90-persistent-hostkeys.conf`).
   - Container engine defaults: configures nested container execution (`containers.conf.d/20-nested.conf`) and storage (`storage.conf.d/20-host-containers.conf`).
@@ -103,10 +105,12 @@ The bootc ostree sysroot preparation requires filesystem-aware mount and compose
 
 ### 5. `rootfs/webtop/` (Webtop Container Overlay)
 - **Target**: [webtop.Containerfile](webtop.Containerfile).
-- **Purpose**: Configures headless KDE Wayland desktop streaming inside a rootless container:
-  - `etc/nginx/conf.d/webtop.conf`: Reverse proxy for the Selkies dashboard and websocket on HTTP port 3000 (Selkies serves both; nginx adds upgrade headers and timeouts).
-  - `etc/systemd/system/webtop.service`: Systemd service orchestrating the desktop startup sequence.
-  - Helper script: `start-webtop.sh` (Selkies compositor -> nested KWin -> Plasma session).
+- **Purpose**: Configures the rootless AlmaLinux KDE Plasma 6 Selkies streaming desktop:
+  - `etc/systemd/system/webtop.service`: Starts `/usr/local/bin/start-webtop.sh` as container root (for `/dev/dri` prep) which drops to `core`; loads `/etc/webtop/session.env` and passes `CF_TURN_ID`/`CF_TURN_KEY`.
+  - `etc/webtop/session.env`: Default session overrides (`SELKIES_ENABLE_BASIC_AUTH=false`, WebRTC/TURN and encoder comments).
+  - `etc/systemd/system/webtop-nm-uplink.service`, `webtop-tailscale-first.service`, `webtop-flatpak-appstream.service`: Container networking, VPN ordering, and Flatpak appstream units.
+  - `etc/NetworkManager/conf.d/99-webtop-dns.conf`, `etc/polkit-1/rules.d/49-webtop-flatpak.rules`, `etc/sysctl.d/50-webtop-ping.conf`: Container DNS, Flatpak authorization, and ping group configuration.
+  - `usr/local/bin/`: `start-webtop.sh`, `socket-activate-shim`, `webtop-nm-uplink`, `webtop-gpu-report`, `webtop-appimage-run`, `webtop-wait-tailscale`.
 
 ### 6. `rootfs/workstation/` (Bazzite Workstation Overlay)
 - **Target**: [workstation.Containerfile](workstation.Containerfile).
@@ -119,14 +123,6 @@ The bootc ostree sysroot preparation requires filesystem-aware mount and compose
   - `etc/systemd/zram-generator.conf`: enables ZRAM swap memory compression.
   - `usr/local/bin/modinfo`: fallback helper that resolves the in-image kernel version when the host kernel is not present under `/lib/modules` (build-time tooling).
   - `usr/share/polkit-1/actions/com.bitwarden.Bitwarden.policy`: Bitwarden vault-unlock polkit rule.
-
-### 8. `rootfs/webtop-alma/` (AlmaLinux Webtop Overlay)
-- **Target**: [webtop-alma.Containerfile](webtop-alma.Containerfile).
-- **Purpose**: Configures the rootless AlmaLinux KDE Plasma 6 Selkies streaming desktop:
-  - `etc/systemd/system/webtop.service`: Starts `/usr/local/bin/start-webtop.sh` as container root (for `/dev/dri` prep) which drops to `core`; loads `/etc/webtop-alma/session.env` and passes `CF_TURN_ID`/`CF_TURN_KEY`.
-  - `etc/webtop-alma/session.env`: Default session overrides (`SELKIES_ENABLE_BASIC_AUTH=false`, WebRTC/TURN and encoder comments).
-  - `etc/systemd/system/webtop-nm-uplink.service`, `webtop-tailscale-first.service`, `webtop-flatpak-appstream.service`: Container networking, VPN ordering, and Flatpak appstream units.
-  - `usr/local/bin/`: `start-webtop.sh`, `socket-activate-shim`, `webtop-nm-uplink`, `webtop-gpu-report`, `webtop-appimage-run`, `webtop-wait-tailscale`.
 
 ---
 
@@ -145,7 +141,6 @@ The table below documents which Containerfile copies which `rootfs` subdirectory
 | [kmods.Containerfile](kmods.Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10` | None | N/A | Builds ZFS kernel modules into a scratch image. |
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | None | N/A | Bundles pre-built multi-arch RPM trees from `zfs/`. |
 | `test.Containerfile` | Configurable | None (Scratch) | N/A | Local developer scratch containerfile. |
-| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | `rootfs/common/`<br>`rootfs/webtop/` | `/`<br>`/` | Selkies 2.1 in a pinned venv; nested KWin session; nginx front door on 3000. |
+| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | `rootfs/webtop/` | `/` | Selkies 2.1 in `/opt/selkies`, EL10-built interposers, patched `plasma-nm`, nested KWin session as `core`. |
 | [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | `rootfs/btrfs_config/`<br>`rootfs/workstation/` | `/`<br>`/` | Production image (freeze lifted). Lines 63-64 (`non_btrfs/`, `common/`) are commented out. |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | `rootfs/workstation-alma/` | `/` | Inherits `rootfs/common/` and `rootfs/non_btrfs/` from the Alma base; adds the Flathub remote, ZRAM, and polkit workstation files. |
-| [webtop-alma.Containerfile](webtop-alma.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | `rootfs/webtop-alma/` | `/` | Selkies 2.1 in `/opt/selkies`, EL10-built interposers, patched `plasma-nm`, nested KWin session as `core`. |
