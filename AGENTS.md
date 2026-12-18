@@ -1,6 +1,6 @@
-# AGENTS.md - CoreOS Bootc Repository Guide
+# AGENTS.md - AlmaLinux Bootc Repository Guide
 
-Agent entry point for `/home/pants/Projects/container_projects/coreos`.
+Agent entry point for this AlmaLinux bootc repository (`alma-bootc`).
 Follow these rules and references when working in this repository.
 
 ---
@@ -10,7 +10,7 @@ Follow these rules and references when working in this repository.
 This repository maintains bootable container (`bootc`) operating system images, build automation, filesystem overlays, and disk image generation recipes.
 
 - **Primary Stack**: AlmaLinux 10 bootc (`quay.io/almalinuxorg/almalinux-bootc:10`), publishing to `ghcr.io/braccae/alma:latest`.
-- **Variants**: Specialized Alma-derived servers (HCI, Docker host, k3s, dev workstation, kmods, installer) and desktop images (`workstation-alma`, `webtop` on AlmaLinux; `workstation` on Bazzite).
+- **Variants**: Specialized Alma-derived servers (HCI, Docker host, k3s, dev workstation, kmods) and desktop images (`workstation-alma`, `webtop`). Fedora/Bazzite images live in the separate `fedora-bootc` repository.
 - **Disk Artifacts**: Bootable `qcow2` virtual machine images and `bootc-installer` ISOs generated via `quay.io/centos-bootc/bootc-image-builder:latest`.
 
 ---
@@ -30,7 +30,7 @@ This repository maintains bootable container (`bootc`) operating system images, 
 ```
 .
 ├── Containerfile               # Base AlmaLinux 10 bootc image definition
-├── *.Containerfile             # Variant image definitions (11 additional files)
+├── *.Containerfile             # Variant image definitions (8 additional files)
 ├── AGENTS.md                   # Agent entry point (this file)
 ├── build/                      # Build configurations and helpers
 │   ├── config-img.toml         # bootc-image-builder qcow2 configuration
@@ -46,19 +46,17 @@ This repository maintains bootable container (`bootc`) operating system images, 
 │   ├── conventions.md          # Branching, worktree, commit, and PR standards
 │   ├── repo-map.md             # rootfs/ layering semantics and COPY mapping
 │   ├── testing.md              # 4 run-mode contracts and local reproduction limits
-│   └── variants.md             # Complete matrix of all 12 Containerfiles
+│   └── variants.md             # Complete matrix of all Containerfiles
 ├── justfile                    # Root workspace automation recipes
 ├── keys/                       # Secure Boot MOK keys for kernel module signing
 ├── quadlets/                   # Example systemd quadlet container definitions
 ├── repos/                      # RPM repository configuration files
 └── rootfs/                     # Layered filesystem overlays
-    ├── btrfs_config/           # Btrfs mount kargs and composefs config
     ├── common/                 # Base filesystem overlay for all Alma images
     ├── dx/                     # dx-only overlay: Nix units, config and tmpfiles
     ├── hci/                    # Cockpit, QEMU, Samba configuration for HCI
     ├── non_btrfs/              # Standard composefs config for non-btrfs root
     ├── webtop/                 # Selkies session, units and VPN helpers for Webtop
-    ├── workstation/            # ZRAM and polkit configs for Workstation
     └── workstation-alma/       # Flathub remote, ZRAM and polkit configs for the Alma GUI base
 ```
 
@@ -102,7 +100,7 @@ Full build pipeline and multi-staging patterns are documented in [docs/build-sys
 
 ## Variant Table
 
-Summary of all 12 Containerfiles in this repository:
+Summary of all 9 Containerfiles in this repository:
 
 | Containerfile | Base (FROM) | Purpose | Family | CI Workflow |
 | :--- | :--- | :--- | :--- | :--- |
@@ -110,13 +108,11 @@ Summary of all 12 Containerfiles in this repository:
 | [dockerhost.Containerfile](dockerhost.Containerfile) | `ghcr.io/braccae/alma:latest` | Docker engine host with Cockpit UI | Alma | `container-dockerhost.yml` |
 | [dx.Containerfile](dx.Containerfile) | `ghcr.io/braccae/alma:latest` | Developer workstation (dx-only Nix, Podman) | Alma | `container-dx.yml` |
 | [hci.Containerfile](hci.Containerfile) | `ghcr.io/braccae/alma:latest` | Hyperconverged virt host (KVM, Cockpit) | Alma | `container-hci.yml` |
-| [installer.Containerfile](installer.Containerfile) | `ghcr.io/braccae/coreos:workstation` | Anaconda installer builder environment | Alma | `container-installer.yml` |
 | [k3s.Containerfile](k3s.Containerfile) | `ghcr.io/braccae/alma:latest` | Lightweight Kubernetes node | Alma | `container-k3s.yml` |
 | [kmods.Containerfile](kmods.Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10` | Compiles & signs ZFS kernel modules | Alma | `container-kmods.yml` |
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | Multi-arch bundle of compiled ZFS RPMs | Alma | `container-kmods.yml` |
 | `test.Containerfile` | Configurable | Ephemeral local scratch testing (git-ignored) | Alma | None |
 | [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | Rootless pasta-published Selkies KDE desktop | Alma | `container-webtop.yml` |
-| [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Production KDE desktop (Bazzite F45) | Bazzite | `container-workstation.yml` |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | Bare-bones KDE Plasma 6 GUI base | Alma | `container-workstation-alma.yml` |
 
 Full variant details and relationships are documented in [docs/variants.md](docs/variants.md).

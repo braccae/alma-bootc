@@ -36,10 +36,6 @@ jobs:
             arch: arm64
             base_image: quay.io/almalinuxorg/almalinux-bootc:10
             runner: ubuntu-24.04-arm
-          - variant: bazzite
-            arch: amd64
-            base_image: ghcr.io/ublue-os/bazzite:stable-45
-            runner: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,17 +101,9 @@ jobs:
           name: zfs-rpms-alma-arm64
           path: zfs/alma/arm64/
 
-      - name: Download Bazzite RPMs (amd64)
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: zfs-rpms-bazzite-amd64
-          path: zfs/bazzite/amd64/
-
       - name: Verify bundle contents
         run: |
           mkdir -p zfs/alma/amd64 zfs/alma/arm64
-          mkdir -p zfs/bazzite/amd64
           echo "=== Bundle contents ==="
           find zfs/ -type f | sort
           echo ""
@@ -153,6 +141,5 @@ jobs:
         run: |
           echo "Triggering downstream container builds..."
           gh workflow run container.yml -R ${{ github.repository }} --ref ${{ github.ref_name }}
-          gh workflow run container-workstation.yml -R ${{ github.repository }} --ref ${{ github.ref_name }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -240,7 +240,7 @@ rebuild-initramfs:
 # 2. Repository Setup
 # ==============================================================================
 
-# Configure package repositories for a given target (alma | ublue | docker | elrepo)
+# Configure package repositories for a given target (alma | docker | elrepo)
 [group('repos')]
 setup-repos target repos_dir="/tmp/repos":
     #!/usr/bin/env bash
@@ -268,36 +268,6 @@ setup-repos target repos_dir="/tmp/repos":
             done
             rpm --import https://packages.wazuh.com/key/GPG-KEY-WAZUH
             ;;
-        ublue)
-            for repo_file in cloudflare-warp.repo code.repo; do
-                if [ -f "${REPOS_DIR}/${repo_file}" ]; then
-                    cp "${REPOS_DIR}/${repo_file}" "/etc/yum.repos.d/${repo_file}"
-                fi
-            done
-            # Cloudflare WARP lags new Fedora releases; fall back to previous releasever if 404.
-            if [ -f /etc/yum.repos.d/cloudflare-warp.repo ]; then
-                FEDORA_VER="$(rpm -E %fedora)"
-                if ! curl -fsI "https://pkg.cloudflareclient.com/rpm/${FEDORA_VER}/repodata/repomd.xml" >/dev/null 2>&1; then
-                    FALLBACK_VER="$((FEDORA_VER - 1))"
-                    echo "WARNING: cloudflare-warp repo for Fedora ${FEDORA_VER} not available; falling back to ${FALLBACK_VER}"
-                    sed -i "s|\$releasever|${FALLBACK_VER}|g" /etc/yum.repos.d/cloudflare-warp.repo
-                fi
-            fi
-            mkdir -p /var/lib/alternatives
-            dnf5 install -y dnf-plugins-core
-            # Terra (Bazzite F45+ pre-installs terra-release under /usr/share/dnf5/repos.d/)
-            if ! rpm -q terra-release >/dev/null 2>&1; then
-                dnf5 config-manager addrepo --overwrite --from-repofile=https://github.com/terrapkg/subatomic-repos/raw/main/terra.repo
-                dnf5 install -y terra-release
-            fi
-            # GitHub CLI
-            dnf5 config-manager addrepo --overwrite --from-repofile=https://cli.github.com/packages/rpm/gh-cli.repo
-            # ACT local GitHub Actions + Ghostty terminal
-            dnf5 -y copr enable goncalossilva/act
-            dnf5 -y copr enable scottames/ghostty
-            # VSCode
-            rpm --import https://packages.microsoft.com/keys/microsoft.asc
-            ;;
         docker)
             dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo
             ;;
@@ -306,7 +276,7 @@ setup-repos target repos_dir="/tmp/repos":
             dnf install -y --nogpgcheck https://www.elrepo.org/elrepo-release-10.el10.elrepo.noarch.rpm
             ;;
         *)
-            echo "ERROR: Unknown repo target '${TARGET}'. Expected one of: alma, ublue, docker, elrepo" >&2
+            echo "ERROR: Unknown repo target '${TARGET}'. Expected one of: alma, docker, elrepo" >&2
             exit 1
             ;;
     esac
@@ -806,147 +776,9 @@ install-k3s:
         INSTALL_K3S_BIN_DIR=/usr/bin \
         sh -
 
-# Install Anaconda/dracut/grub2/lorax packages for ISO installer builds
-[group('alma-variants')]
-install-anaconda:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dnf install -y \
-        anaconda \
-        anaconda-install-env-deps \
-        anaconda-dracut \
-        dracut-config-generic \
-        dracut-network \
-        net-tools \
-        squashfs-tools \
-        grub2-efi-x64-cdboot \
-        python3-mako \
-        'lorax-templates-*' \
-        biosdevname \
-        prefixdevname
-    # shim-x64 is marked installed but the files are not in the expected place for
-    # osbuild's org.osbuild.grub2.iso stage (workaround via reinstall until
-    # https://github.com/osbuild/osbuild/pull/2202 is merged and efi_src_dir set).
-    dnf reinstall -y shim-x64
-    # lorax wants to create a symlink in /mnt -> /var/mnt, which may not exist yet
-    # (see https://gitlab.com/fedora/bootc/base-images/-/merge_requests/294).
-    mkdir -p /var/mnt
-
 # ==============================================================================
 # 5. Desktop / Workstation / Webtop Task Groups
 # ==============================================================================
-
-# --- Bazzite / Fedora Workstation ---------------------------------------------
-
-# Install Java 25 OpenJDK
-[group('workstation-bazzite')]
-install-java:
-    dnf install -y \
-        java-25-openjdk
-
-# Install KDE PIM, Konsole/Yakuake, Discover plugins, and Qt6 utilities
-[group('workstation-bazzite')]
-install-kde-utils:
-    dnf install -y \
-        kmail \
-        merkuro \
-        konsole \
-        plasma-discover-flatpak \
-        plasma-discover-rpm-ostree \
-        yakuake \
-        qt6-qtlocation \
-        chromium-qt6-ui \
-        fedora-chromium-config-kde \
-        kde-partitionmanager \
-        qt6-qtwebsockets \
-        qt6-qtwebsockets-devel
-
-# Install miscellaneous workstation CLI/GUI utilities
-[group('workstation-bazzite')]
-install-misc-tools:
-    dnf install -y \
-        waypipe \
-        tailscale \
-        zsh \
-        deskflow \
-        rclone \
-        mpv \
-        sqlite-devel \
-        ghostty \
-        chromium \
-        chromium-headless \
-        chromedriver \
-        tuned \
-        realmd \
-        sssd \
-        sqlite \
-        borgbackup \
-        rsync \
-        bees \
-        git \
-        tmux \
-        samba \
-        samba-common-tools \
-        samba-usershares \
-        bat
-
-# Install virt-manager and QEMU/KVM desktop virtualization packages
-[group('workstation-bazzite')]
-install-virt-tools:
-    dnf install -y \
-        virt-manager \
-        qemu-kvm \
-        qemu-tools \
-        qemu-img \
-        qemu-device-display-virtio-gpu-gl \
-        qemu-device-display-virtio-gpu-pci-gl \
-        qemu-device-display-virtio-gpu \
-        qemu-audio-pipewire \
-        qemu-char-spice \
-        qemu-device-usb-redirect
-
-# Install workstation developer tools (VS Code, Node/pnpm, GitHub CLI)
-[group('workstation-bazzite')]
-install-dev-mode:
-    dnf install -y \
-        code \
-        pnpm \
-        nodejs \
-        nodejs-npm \
-        gh
-
-# Install Ansible and common Ansible collections
-[group('workstation-bazzite')]
-install-ansible:
-    dnf install -y \
-        ansible \
-        python3-ansible-lint \
-        ansible-core-doc \
-        ansible-bender \
-        ansible-builder \
-        ansible-collection-ansible-netcommon \
-        ansible-collection-ansible-netcommon-doc \
-        ansible-collection-ansible-posix \
-        ansible-collection-ansible-utils \
-        ansible-collection-community-crypto \
-        ansible-collection-community-docker \
-        ansible-collection-community-general \
-        ansible-collection-community-kubernetes \
-        ansible-collection-community-mysql \
-        ansible-collection-community-postgresql \
-        ansible-collection-community-rabbitmq \
-        ansible-collection-containers-podman \
-        ansible-collection-kubernetes-core \
-        ansible-collection-community-libvirt
-
-# Install gaming extras (XIVLauncher via COPR)
-[group('workstation-bazzite')]
-install-game-mode:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    dnf copr enable -y rankyn/xivlauncher
-    dnf install -y \
-        XIVLauncher
 
 # --- AlmaLinux Workstation ----------------------------------------------------
 

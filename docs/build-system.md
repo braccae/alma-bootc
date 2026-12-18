@@ -49,7 +49,6 @@ Present in:
 - [dx.Containerfile](dx.Containerfile#L15)
 - [hci.Containerfile](hci.Containerfile#L89)
 - [k3s.Containerfile](k3s.Containerfile#L34)
-- [workstation.Containerfile](workstation.Containerfile#L69)
 
 ### Verification Contract
 `bootc container lint` ensures the image adheres to the bootable container specification:
@@ -70,13 +69,12 @@ flowchart TD
         subgraph Matrix["Build Matrix: kmods.Containerfile"]
             A1["Alma Linux (amd64)<br/>quay.io/almalinuxorg/almalinux-bootc:10"]
             A2["Alma Linux (arm64)<br/>quay.io/almalinuxorg/almalinux-bootc:10"]
-            B1["Bazzite (amd64)<br/>ghcr.io/ublue-os/bazzite:stable-45"]
         end
-        Artifacts["Uploaded Artifacts:<br/>zfs-rpms-alma-amd64<br/>zfs-rpms-alma-arm64<br/>zfs-rpms-bazzite-amd64"]
+        Artifacts["Uploaded Artifacts:<br/>zfs-rpms-alma-amd64<br/>zfs-rpms-alma-arm64"]
         Bundle["Bundle Job: kmods-bundle.Containerfile<br/>FROM scratch<br/>COPY zfs/ /zfs/"]
     end
 
-    Downstream["Downstream Image Build<br/>(Containerfile / workstation.Containerfile)"]
+    Downstream["Downstream Image Build<br/>(Containerfile)"]
 
     Matrix --> Artifacts
     Artifacts --> Bundle
@@ -99,7 +97,6 @@ flowchart TD
 - In GitHub Actions (`.github/workflows/container-kmods.yml`), the `bundle` job downloads all matrix artifacts into:
   - `zfs/alma/amd64/`
   - `zfs/alma/arm64/`
-  - `zfs/bazzite/amd64/`
 - Assembles them into a single distribution image: `ghcr.io/braccae/kmods:latest`.
 
 ### 3. The `KMODS_IMAGE` Build ARG and Safe Ingestion
@@ -130,18 +127,11 @@ If the kernel versions do not match, the build logs a warning and skips ZFS inst
 
 ## Build Automation: `build/justfile`
 
-The [build/justfile](build/justfile) contains specialized modular recipes invoked inside the container build context (especially by Bazzite images):
+The [build/justfile](build/justfile) contains specialized modular recipes invoked inside the container build context. Fedora/Bazzite-specific recipes moved to the separate `fedora-bootc` repository:
 
 - `get-active-kernel`: Finds the active kernel release directory under `/usr/lib/modules/*/` containing `vmlinuz`.
 - `get-active-kernel-base`: Extracts the semver base string of the active kernel.
-- `install-ublue-repos`: Configures external package repositories including Terra, GitHub CLI (`gh`), VS Code, and Ghostty terminal.
 - `install-ansible`: Installs the Ansible automation engine, linter, and core collections.
-- `install-java`: Installs OpenJDK 21 headless/runtime packages.
-- `install-kde-utils`: Installs KDE desktop utilities, Discover package management plugins, Konsole, and Qt6 dependencies.
-- `install-misc-tools`: Installs operational utilities (`tailscale`, `zsh`, `rclone`, `borgbackup`, `samba`, `bat`, `bees`).
-- `install-game-mode`: Enables COPR repository and installs XIVLauncher.
-- `install-virt-tools`: Installs QEMU/KVM userland tools, `virt-manager`, and virtio graphics drivers.
-- `install-dev-mode`: Installs development tools (Visual Studio Code, `pnpm`, `nodejs`, `gh`).
 - `install-cloudflare-warp`: Installs the Cloudflare WARP client and leaves `warp-svc` disabled (registration is an operator step). Creates `/var/opt` first because Bazzite's `/opt` is a symlink to `var/opt`.
 
 ---

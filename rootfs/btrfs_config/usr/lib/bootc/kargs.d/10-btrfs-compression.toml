@@ -1,1 +1,0 @@
-kargs = ["rootflags=compress=zstd:2"]

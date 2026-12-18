@@ -6,8 +6,7 @@
 	],
 	"settings": {
 		"github-actions.workflows.pinned.workflows": [
-			".github/workflows/container.yml",
-			".github/workflows/container-workstation.yml"
+			".github/workflows/container.yml"
 		]
 	}
 }

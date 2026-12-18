@@ -10,11 +10,6 @@ Filesystem overlays in `rootfs/` are copied into container images during build t
 
 ```
 rootfs/
-├── btrfs_config/               # Btrfs-specific ostree & kernel arguments
-│   └── usr/
-│       └── lib/
-│           ├── bootc/kargs.d/10-btrfs-compression.toml
-│           └── ostree/prepare-root.conf
 ├── common/                     # Base overlay shared by all AlmaLinux bootc images
 │   ├── justfile                # System-wide justfile installed at /justfile
 │   ├── etc/
@@ -55,10 +50,6 @@ rootfs/
 │   │   ├── systemd/system/     # webtop.service and container helper units
 │   │   └── webtop/             # Session environment defaults
 │   └── usr/local/bin/          # Session launcher, networking, GPU and VPN helpers
-├── workstation/                # Bazzite desktop workstation overlay
-│   ├── etc/systemd/            # ZRAM generator memory compression configuration
-│   ├── usr/lib/ostree/         # Workstation-specific prepare-root.conf
-│   └── usr/share/polkit-1/     # Desktop polkit rules (Bitwarden)
 └── workstation-alma/           # AlmaLinux KDE Plasma GUI base overlay
     ├── etc/flatpak/remotes.d/  # System-wide Flathub remote
     ├── etc/systemd/            # ZRAM generator memory compression configuration
@@ -87,17 +78,13 @@ rootfs/
   - `etc/tmpfiles.d/nix-dirs.conf`: creates `/nix` and `/var/lib/nix`.
 - **Opt-in**: no Nix unit is enabled at build time. An operator runs `just setup-nix` to seed `/var/lib/nix`, enable the mount and start `nix-daemon.socket`.
 
-### 3. Filesystem Conditionals: `rootfs/btrfs_config/` vs `rootfs/non_btrfs/`
-The bootc ostree sysroot preparation requires filesystem-aware mount and composefs configurations:
-- **`rootfs/btrfs_config/`**:
-  - Used when the target root filesystem is Btrfs.
-  - Deploys `10-btrfs-compression.toml` setting kernel arguments `rootflags=compress=zstd:2`.
-  - Configures `prepare-root.conf` with `[composefs] enabled = verity`, `[sysroot] readonly = true`, `[root] transient = true`, `[etc] transient = false`.
-  - Active in [workstation.Containerfile](workstation.Containerfile) and ISO installations.
+### 3. Filesystem Configuration: `rootfs/non_btrfs/`
+The bootc ostree sysroot preparation requires filesystem-aware composefs configuration:
 - **`rootfs/non_btrfs/`**:
   - Used when the target root filesystem is XFS or ext4.
   - Configures `prepare-root.conf` with `[composefs] enabled = true`, `[sysroot] readonly = false`, `[root] transient = true`, `[etc] transient = false`.
   - Active in the standard AlmaLinux [Containerfile](Containerfile).
+- The Btrfs-specific `btrfs_config/` overlay moved to the separate `fedora-bootc` repository with the Bazzite workstation image.
 
 ### 4. `rootfs/hci/` (Hyperconverged Infrastructure Overlay)
 - **Target**: [hci.Containerfile](hci.Containerfile).
@@ -112,11 +99,7 @@ The bootc ostree sysroot preparation requires filesystem-aware mount and compose
   - `etc/NetworkManager/conf.d/99-webtop-dns.conf`, `etc/polkit-1/rules.d/49-webtop-flatpak.rules`, `etc/sysctl.d/50-webtop-ping.conf`: Container DNS, Flatpak authorization, and ping group configuration.
   - `usr/local/bin/`: `start-webtop.sh`, `socket-activate-shim`, `webtop-nm-uplink`, `webtop-gpu-report`, `webtop-appimage-run`, `webtop-wait-tailscale`.
 
-### 6. `rootfs/workstation/` (Bazzite Workstation Overlay)
-- **Target**: [workstation.Containerfile](workstation.Containerfile).
-- **Purpose**: Configures desktop memory management (`zram-generator.conf` enabling ZRAM swap) and desktop application security policies (`com.bitwarden.Bitwarden.policy`).
-
-### 7. `rootfs/workstation-alma/` (AlmaLinux Workstation Overlay)
+### 6. `rootfs/workstation-alma/` (AlmaLinux Workstation Overlay)
 - **Target**: [workstation-alma.Containerfile](workstation-alma.Containerfile).
 - **Purpose**: Configures the bare-bones KDE Plasma 6 GUI base on AlmaLinux:
   - `etc/flatpak/remotes.d/flathub.flatpakrepo`: system-wide Flathub remote so Discover can install Flatpak applications.
@@ -132,15 +115,13 @@ The table below documents which Containerfile copies which `rootfs` subdirectory
 
 | Containerfile | Base Image (FROM) | `rootfs` Path Copied | Destination | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| [Containerfile](Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10` | `rootfs/non_btrfs/`<br>`rootfs/common/` | `/`<br>`/` | Line 149 (`rootfs/btrfs_config/`) is commented out; non-btrfs is active. |
+| [Containerfile](Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10` | `rootfs/non_btrfs/`<br>`rootfs/common/` | `/`<br>`/` | Standard non-btrfs AlmaLinux root. |
 | [dx.Containerfile](dx.Containerfile) | `ghcr.io/braccae/alma:latest` | `rootfs/dx/`<br>`rootfs/common/`<br>`rootfs/non_btrfs/` | `/`<br>inherited<br>inherited | `rootfs/dx/` is dx-only (Nix). Nix ships installed with every unit disabled; `just setup-nix` opts in. |
 | [dockerhost.Containerfile](dockerhost.Containerfile) | `ghcr.io/braccae/alma:latest` | Inherited from base | N/A | Inherits `rootfs/common/` and `rootfs/non_btrfs/` via `base`. |
 | [hci.Containerfile](hci.Containerfile) | `ghcr.io/braccae/alma:latest` | `rootfs/hci/` | `/` | Inherits `common` from base; adds HCI-specific Cockpit and Samba files. |
-| [installer.Containerfile](installer.Containerfile) | `ghcr.io/braccae/coreos:workstation` | None | N/A | Inherits from `$installer_base`. |
 | [k3s.Containerfile](k3s.Containerfile) | `ghcr.io/braccae/alma:latest` | Inherited from base | N/A | Inherits `common` from base; installs k3s binary and systemd service directly. |
 | [kmods.Containerfile](kmods.Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10` | None | N/A | Builds ZFS kernel modules into a scratch image. |
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | None | N/A | Bundles pre-built multi-arch RPM trees from `zfs/`. |
 | `test.Containerfile` | Configurable | None (Scratch) | N/A | Local developer scratch containerfile. |
 | [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | `rootfs/webtop/` | `/` | Selkies 2.1 in `/opt/selkies`, EL10-built interposers, patched `plasma-nm`, nested KWin session as `core`. |
-| [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | `rootfs/btrfs_config/`<br>`rootfs/workstation/` | `/`<br>`/` | Production image (freeze lifted). Lines 63-64 (`non_btrfs/`, `common/`) are commented out. |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | `rootfs/workstation-alma/` | `/` | Inherits `rootfs/common/` and `rootfs/non_btrfs/` from the Alma base; adds the Flathub remote, ZRAM, and polkit workstation files. |

@@ -1,6 +1,6 @@
-# CoreOS Custom Images Project
+# AlmaLinux Bootc Custom Images Project
 
-These are my custom bootc-based container images tailored for different infrastructure use cases, including hyperconverged infrastructure (HCI), workstations, development environments, and specialized workloads.
+These are my custom AlmaLinux bootc-based container images tailored for different infrastructure use cases, including hyperconverged infrastructure (HCI), workstations, development environments, and specialized workloads. Fedora/Bazzite images are maintained separately in the `fedora-bootc` repository.
 
 ## Overview
 
@@ -63,15 +63,12 @@ This project builds upon bootc-compatible base images to create customized, immu
 ```
 ├── Containerfile              # Main AlmaLinux bootc image
 ├── hci.Containerfile         # HCI image (AlmaLinux-based)
-├── workstation.Containerfile # Workstation image (Bazzite-based)
 ├── workstation-alma.Containerfile # Workstation image (AlmaLinux-based)
 ├── dockerhost.Containerfile  # Docker Host image
 ├── webtop.Containerfile      # AlmaLinux Selkies desktop in container
 ├── rootfs/                   # Filesystem overlays
-│   ├── btrfs_config/        # Btrfs-specific configurations
 │   ├── common/              # Shared configurations
 │   ├── hci/                 # HCI-specific files
-│   ├── workstation/         # Workstation-specific files
 │   ├── workstation-alma/    # AlmaLinux workstation overlay (Flathub remote, ZRAM, polkit)
 │   └── webtop/              # Selkies session, units, and helpers
 ├── build/                    # Build artifacts
