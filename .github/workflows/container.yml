@@ -12,6 +12,16 @@ on:
       - "repos/**"
       - ".github/workflows/container.yml"
       - ".github/workflows/_reusable-container-build.yml"
+  pull_request:
+    paths:
+      - "Containerfile"
+      - "rootfs/common/**"
+      - "rootfs/non_btrfs/**"
+      - "build/justfile"
+      - "build/selinux/sshd/**"
+      - "repos/**"
+      - ".github/workflows/container.yml"
+      - ".github/workflows/_reusable-container-build.yml"
   workflow_dispatch:
   schedule:
     - cron: "0 5 1/4 * *"
@@ -26,6 +36,7 @@ jobs:
     permissions:
       actions: write
       contents: read
+      packages: read
     outputs:
       mismatch: ${{ steps.check.outputs.mismatch }}
     steps:
@@ -61,6 +72,10 @@ jobs:
 
           if [ "$BASE_KERNEL" != "$KMOD_KERNEL" ]; then
             echo "mismatch=true" >> $GITHUB_OUTPUT
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              echo "::error ::Kernel mismatch (Base: $BASE_KERNEL, Kmods: $KMOD_KERNEL). Rebuild the kmods image on main before testing this PR."
+              exit 1
+            fi
             echo "::warning ::Kernel mismatch detected (Base: $BASE_KERNEL, Kmods: $KMOD_KERNEL). Triggering kmods build..."
             gh workflow run container-kmods.yml -R ${{ github.repository }} --ref ${{ github.ref_name }}
           else

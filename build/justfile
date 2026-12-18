@@ -639,8 +639,9 @@ install-zfs-kmods rpms_dir="/tmp/rpms" label="image":
     fi
 
     # A clean dnf transaction is not proof the kernel module landed; verify it.
-    if ! rpm -q kmod-zfs >/dev/null 2>&1; then
-        echo "ERROR: kmod-zfs is not installed after the ZFS RPM transaction for ${LABEL}." >&2
+    # The kmod RPM name embeds the kernel version (kmod-zfs-<kver>), so glob it.
+    if ! rpm -qa 'kmod-zfs*' | grep -q .; then
+        echo "ERROR: no kmod-zfs* package is installed after the ZFS RPM transaction for ${LABEL}." >&2
         exit 1
     fi
     if ! modinfo -k "${CURRENT_KERNEL}" zfs >/dev/null 2>&1; then
