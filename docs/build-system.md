@@ -20,14 +20,14 @@ flowchart TD
 
     Base --> Final
     Final --> Assembly
-    Kmods -- "COPY /zfs/alma/${TARGETARCH}/ /tmp/rpms/" --> Assembly
+    Kmods -- "bind mount /zfs/alma -> /tmp/kmods" --> Assembly
 ```
 
 Key stages:
 - **`base`**: Initializes upstream AlmaLinux 10 repositories, EPEL, RPM Fusion, and installs Astral `uv` for isolated Python tool compilation.
 - **`final`**: Installs core systemd services, Cockpit modules, and virtualization drivers.
 - **`kmods`**: Parameterized import stage driven by `ARG KMODS_IMAGE=localhost/kmods:latest`.
-- **Final Assembly**: Copies kernel modules for the target architecture (`$TARGETARCH`), performs a kernel version compatibility check against `/tmp/rpms/kernel-version.txt`, installs the matching ZFS RPMs, executes `depmod -a`, runs `dracut -f`, copies filesystem overlays (`rootfs/non_btrfs/`, `rootfs/common/`), and runs `bootc container lint`.
+- **Final Assembly**: Bind-mounts the kernel modules for the target architecture (`$TARGETARCH`), performs a kernel version compatibility check against `/tmp/kmods/<arch>/kernel-version.txt`, installs the matching ZFS RPMs, executes `depmod -a`, verifies the module resolves, runs `dracut -f`, copies filesystem overlays (`rootfs/non_btrfs/`, `rootfs/common/`), and runs `bootc container lint`.
 
 ### 2. Docker Host Multi-Stage Pipeline ([dockerhost.Containerfile](dockerhost.Containerfile))
 - **Stage 1 (`base`)**: `FROM ghcr.io/braccae/alma:latest as base`.
@@ -106,22 +106,12 @@ ARG KMODS_IMAGE=localhost/kmods:latest
 FROM ${KMODS_IMAGE} AS kmods
 FROM final
 ARG TARGETARCH
-COPY --from=kmods /zfs/alma/${TARGETARCH}/ /tmp/rpms/
+RUN --mount=type=bind,from=kmods,source=/zfs/alma,target=/tmp/kmods \
+    just -f /tmp/build.justfile install-zfs-kmods "/tmp/kmods/${TARGETARCH}" "Alma ${TARGETARCH}"
 ```
-During assembly, the build verifies that the kernel version for which the kmod was built matches the running container's kernel:
-```bash
-if [ -f /tmp/rpms/kernel-version.txt ]; then
-    KMOD_KERNEL=$(cat /tmp/rpms/kernel-version.txt)
-    CURRENT_KERNEL=$(basename /lib/modules/*)
-    if [ "$CURRENT_KERNEL" = "$KMOD_KERNEL" ]; then
-        dnf install -y /tmp/rpms/*.rpm
-        depmod -a --filesyms /usr/lib/modules/${CURRENT_KERNEL}/System.map ${CURRENT_KERNEL}
-    else
-        echo "WARNING: Kernel version mismatch! Skipping ZFS installation."
-    fi
-fi
-```
-If the kernel versions do not match, the build logs a warning and skips ZFS installation rather than producing an unbootable or broken image.
+`install-zfs-kmods` (in [build/justfile](build/justfile)) verifies that `/tmp/kmods/<arch>/kernel-version.txt` exists and matches the active kernel reported by `get-active-kernel`. On a match it installs the RPMs, runs `depmod`, verifies that `kmod-zfs` is installed and `modinfo` resolves the `zfs` module, and rebuilds the initramfs with dracut.
+
+A missing bundle or a kernel mismatch **fails the build**. ZFS is a hard requirement of these images (HCI hosts boot from it), so a ZFS-less image must never be published. When upstream `almalinux-bootc:10` moves its kernel, re-run the Kmods Container workflow and then rebuild the downstream image.
 
 ---
 

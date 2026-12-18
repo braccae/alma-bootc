@@ -597,7 +597,7 @@ install-cloudflare-warp enable="false":
             ;;
     esac
 
-# Install prebuilt ZFS kmod RPMs if they match the active kernel, run depmod, and rebuild initramfs
+# Install prebuilt ZFS kmod RPMs matching the active kernel, run depmod, and rebuild initramfs
 [group('alma-base')]
 install-zfs-kmods rpms_dir="/tmp/rpms" label="image":
     #!/usr/bin/env bash
@@ -606,9 +606,13 @@ install-zfs-kmods rpms_dir="/tmp/rpms" label="image":
     RPMS_DIR="{{rpms_dir}}"
     LABEL="{{label}}"
 
+    # ZFS is a hard requirement of these images (hci hosts boot from it). Never
+    # publish an image without it: a soft skip here silently produced a
+    # ZFS-less alma:latest/hci when upstream moved the kernel mid-build.
     if [ ! -f "${RPMS_DIR}/kernel-version.txt" ]; then
-        echo "WARNING: No ZFS kernel modules found in ${RPMS_DIR} for ${LABEL}. Skipping ZFS installation."
-        exit 0
+        echo "ERROR: No ZFS kernel modules found in ${RPMS_DIR} for ${LABEL}." >&2
+        echo "The kmods image has no RPMs for this architecture; refusing to build ${LABEL} without ZFS." >&2
+        exit 1
     fi
 
     KMOD_KERNEL="$(cat "${RPMS_DIR}/kernel-version.txt")"
@@ -617,8 +621,9 @@ install-zfs-kmods rpms_dir="/tmp/rpms" label="image":
     echo "Current base kernel: ${CURRENT_KERNEL}"
 
     if [ "$CURRENT_KERNEL" != "$KMOD_KERNEL" ]; then
-        echo "WARNING: Kernel version mismatch for ${LABEL}! (Current: ${CURRENT_KERNEL}, Kmods: ${KMOD_KERNEL}). Skipping ZFS installation."
-        exit 0
+        echo "ERROR: Kernel version mismatch for ${LABEL}! (Current: ${CURRENT_KERNEL}, Kmods: ${KMOD_KERNEL})." >&2
+        echo "Re-run the Kmods Container workflow for ${CURRENT_KERNEL}, then rebuild ${LABEL}." >&2
+        exit 1
     fi
 
     if rpm -q zfs-fuse >/dev/null 2>&1; then
@@ -631,6 +636,16 @@ install-zfs-kmods rpms_dir="/tmp/rpms" label="image":
         depmod -a --filesyms "/usr/lib/modules/${CURRENT_KERNEL}/System.map" "${CURRENT_KERNEL}"
     else
         depmod -a "${CURRENT_KERNEL}"
+    fi
+
+    # A clean dnf transaction is not proof the kernel module landed; verify it.
+    if ! rpm -q kmod-zfs >/dev/null 2>&1; then
+        echo "ERROR: kmod-zfs is not installed after the ZFS RPM transaction for ${LABEL}." >&2
+        exit 1
+    fi
+    if ! modinfo -k "${CURRENT_KERNEL}" zfs >/dev/null 2>&1; then
+        echo "ERROR: modinfo cannot resolve the zfs module for kernel ${CURRENT_KERNEL} after depmod." >&2
+        exit 1
     fi
     echo "✓ ZFS modules installed and depmod completed successfully for kernel ${CURRENT_KERNEL}"
 
