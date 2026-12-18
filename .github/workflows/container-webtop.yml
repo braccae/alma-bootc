@@ -1,13 +1,20 @@
 name: Webtop Container
 
 on:
+  workflow_run:
+    workflows: ["Workstation Alma Container"]
+    types:
+      - completed
+    branches:
+      - main
   push:
     branches: ["main"]
     paths:
       - "webtop.Containerfile"
+      - "webtop.container"
       - "rootfs/webtop/**"
-      - "rootfs/common/**"
       - "build/plasma-nm/**"
+      - "build/cua-kwin-target-helper/**"
       - "build/justfile"
       - ".github/workflows/container-webtop.yml"
       - ".github/workflows/_reusable-container-build.yml"
@@ -21,19 +28,21 @@ concurrency:
 
 jobs:
   build-and-push:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/_reusable-container-build.yml
     with:
       image_name: webtop
-      variant_tag: webtop
+      variant_tag: latest
       containerfile: webtop.Containerfile
-      image_desc: "fedora kde webtop"
-      keywords: "webtop,fedora,kde"
+      image_desc: "alma kde webtop (selkies)"
+      keywords: "webtop,alma,kde"
       architectures: '["amd64"]'
-      is_bootc: false
+      is_bootc: true
       rechunk: false
       free_disk_space: true
       use_btrfs_storage: true
+      disable_fuse_overlayfs: true
     secrets: inherit

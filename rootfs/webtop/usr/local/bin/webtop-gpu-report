@@ -2,8 +2,8 @@
 # Report the graphics/encoding stack available to the streamed desktop.
 #
 # Run inside the webtop container (or through `podman exec`) after starting it
-# with the GPU passthrough flags from docs/webtop.md. Nothing here is fetched at
-# runtime; this script ships in the image overlay.
+# with the GPU passthrough flags from docs/webtop.md. Nothing here is
+# fetched at runtime; this script ships in the image overlay.
 set -uo pipefail
 
 echo "== DRM devices =="

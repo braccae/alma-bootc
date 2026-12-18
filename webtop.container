@@ -1,58 +1,61 @@
+# User quadlet for the webtop. Install it as a rootless Podman unit:
+#
+#   install -m 0644 webtop.container ~/.config/containers/systemd/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now webtop.service
+#
+# Published-port mode: pasta forwards 127.0.0.1:30000 on the host to port 3000
+# inside the container. The container starts at boot under the lingering user
+# and restarts if it exits.
 [Unit]
-Description=Fedora KDE Webtop Container with Selkies (Pixelflux Wayland)
-After=network-online.target webtop.socket
+Description=Webtop Container (KDE Plasma + Selkies)
+After=network-online.target
 Wants=network-online.target
-# The socket unit owns the WebUI listener and starts this container on the
-# first connection, passing the listening fd into the container.
-Requires=webtop.socket
 
 [Container]
 ContainerName=webtop
 Image=ghcr.io/braccae/webtop:latest
-# Socket-activated ingress: webtop.socket binds 127.0.0.1:3000 (or a Unix
-# socket) and Podman passes the fd in as LISTEN_FDS. Do not also publish 3000
-# here: that would collide with the socket and route through pasta.
-Network=pasta:--ns-ifname=eth0,--address=192.0.2.2/24,--gateway=192.0.2.1
+# Cloudflare TURN (optional, WebRTC). The launcher maps these to Selkies'
+# native Cloudflare TURN settings and selects WebRTC when both are present.
+# Keep the real values in the deployed unit, not in git.
+#Environment=CF_TURN_ID=
+#Environment=CF_TURN_KEY=
+# Pasta egress with a stable container address. The host port is published by
+# pasta in front of the same namespace.
+Network=pasta:--ns-ifname=eth0,--address=192.0.2.2,--netmask=24,--gateway=192.0.2.1
+PublishPort=127.0.0.1:30000:3000
 DNS=1.1.1.1
 DNS=9.9.9.9
-# Hands the socket-activated fd to systemd-socket-proxyd before exec'ing
-# systemd; a plain `podman run` falls through to systemd unchanged.
-Entrypoint=/usr/local/bin/webtop-entrypoint
-# GPU render node for hardware capture/encode. Remove for software rendering.
+# GPU render node for capture/encode. Remove for software rendering.
 AddDevice=/dev/dri
-# FUSE for AppImages (fusermount is setuid, the container's root needs SYS_ADMIN).
+# FUSE for AppImages (fusermount is setuid; the container root needs SYS_ADMIN).
 AddDevice=/dev/fuse
-# TUN for WireGuard clients (Tailscale, Cloudflare WARP). Rootless pasta owns the
-# container netns, so NET_ADMIN + /dev/net/tun is enough to create tun/wireguard
-# interfaces and get the client's overlay IP; no host network access is needed.
+# TUN for WireGuard clients (Tailscale, Cloudflare WARP).
 AddDevice=/dev/net/tun
-# CEF/Chromium (Steam, Discover, Bazaar) needs more than podman's 64 MB
-# /dev/shm or steamwebhelper crash-loops.
+# CEF/Chromium (Steam, Discover, Flatpak apps) needs more than podman's 64 MB
+# /dev/shm.
 ShmSize=1g
 AddCapability=SYS_ADMIN
-# NetworkManager needs NET_ADMIN to take ownership of the pasta tap instead of
-# only assuming it; without it the desktop network indicator shows "unavailable".
 AddCapability=NET_ADMIN
-# Podman's default pids limit (2048) also caps the session through systemd's
-# default TasksMax=15%, which a KDE session with a browser exhausts (thread
-# creation fails, the panel freezes). TasksMax=infinity in webtop.service
-# removes the service cap; this raises the container-wide ceiling.
-PidsLimit=8192
-# Flatpak needs to create namespaces; without these bwrap cannot mount /proc
-# ("Can't mount proc on /proc: Operation not permitted").
+# Flatpak/bwrap needs to create namespaces; the default seccomp/label/unmask
+# settings block mounting /proc and devpts inside the sandbox.
 SecurityLabelDisable=true
 SeccompProfile=unconfined
-PodmanArgs=--hostname=webtop --pull=never --systemd=always --security-opt=unmask=all
+PodmanArgs=--hostname=webtop --systemd=always --security-opt=unmask=all
+# PidsLimit headroom for a KDE session with a browser. webtop.service also sets
+# TasksMax=infinity so systemd does not cap the session at 15% of this value.
+PidsLimit=8192
 # bootc layout: the image is read-only, /home is a symlink to /var/home, and
-# only /var and /etc are writable. Persist exactly those two; /home, Flatpaks,
-# WARP state and the AppStream cache live under /var, and /etc is merged from
-# the image's factory snapshot by etc-overlay-sync.service.
+# only /var and /etc are writable. Persist exactly those two. Do not mount a
+# separate /home volume: it shadows /var/home and breaks the layout.
 Volume=webtop-var:/var
 Volume=webtop-etc:/etc
-# Optional: ROCm/OpenCL on AMD GPUs.
-#AddDevice=/dev/kfd
 
 [Service]
+Restart=always
+RestartSec=2
+TimeoutStartSec=900
 TimeoutStopSec=20
 
-# No [Install]: webtop.socket starts this unit on the first connection.
+[Install]
+WantedBy=default.target

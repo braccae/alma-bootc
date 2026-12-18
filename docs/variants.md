@@ -1,6 +1,6 @@
 # Image Variants Reference
 
-This repository maintains 13 Containerfiles across two primary OS families: **AlmaLinux** (bootc enterprise server and infrastructure variants) and **Bazzite** (gaming, desktop, and workstation variants).
+This repository maintains 12 Containerfiles across two primary OS families: **AlmaLinux** (bootc enterprise server, infrastructure, and desktop variants) and **Bazzite** (workstation variant).
 
 ---
 
@@ -17,10 +17,9 @@ This repository maintains 13 Containerfiles across two primary OS families: **Al
 | [kmods.Containerfile](kmods.Containerfile) | `quay.io/almalinuxorg/almalinux-bootc:10`<br>*(configurable via `ARG BASE_IMAGE`)* | Compiles OpenZFS kernel modules and signs binaries using Secure Boot MOK | AlmaLinux | `.github/workflows/container-kmods.yml` (build job) | Builds matrix targets (`alma-amd64`, `alma-arm64`, `bazzite-amd64`). |
 | [kmods-bundle.Containerfile](kmods-bundle.Containerfile) | `scratch` | Aggregates compiled multi-arch ZFS RPM trees into a unified distribution container | AlmaLinux | `.github/workflows/container-kmods.yml` (bundle job) | Emits `ghcr.io/braccae/kmods:latest` containing `/zfs/`. |
 | `test.Containerfile` | Configurable | Ephemeral test container definition for local validation | AlmaLinux | **None** | Explicitly git-ignored. Used for scratch builds. |
-| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Containerized remote KDE Wayland desktop accessible over HTTP via Selkies | Bazzite | `.github/workflows/container-webtop.yml` | Experimental rootless desktop streaming container. Selkies 2.1 (pixelflux compositor, pcmflux audio), all units opt-in at boot. |
+| [webtop.Containerfile](webtop.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | Rootless KDE Plasma desktop streamed over HTTP with Selkies 2.1, published through pasta on port 30000 | AlmaLinux | `.github/workflows/container-webtop.yml` | Derived from `workstation-alma`; no browser beyond Konqueror, no nginx. |
 | [workstation.Containerfile](workstation.Containerfile) | `ghcr.io/ublue-os/bazzite:stable-45` | Primary desktop workstation image with KDE, ZFS, and virtualization tools | Bazzite | `.github/workflows/container-workstation.yml` | Production image; the previous modification freeze was lifted (migration to AlmaLinux is shelved). |
 | [workstation-alma.Containerfile](workstation-alma.Containerfile) | `ghcr.io/braccae/alma:latest` | Bare-bones KDE Plasma 6 GUI base (Plasma Login Manager, Flatpak/Discover, hardware/filesystem/codec support) | AlmaLinux | `.github/workflows/container-workstation-alma.yml` | Base for derived GUI variants; applications come from Flatpak/AppImage. |
-| [webtop-alma.Containerfile](webtop-alma.Containerfile) | `ghcr.io/braccae/workstation-alma:workstation-alma` | Rootless KDE Plasma desktop streamed over HTTP with Selkies 2.1, published through pasta on port 30000 | AlmaLinux | `.github/workflows/container-webtop-alma.yml` | Derived from `workstation-alma`; no browser beyond Konqueror, no nginx. |
 
 ---
 
@@ -75,23 +74,17 @@ This repository maintains 13 Containerfiles across two primary OS families: **Al
     - **Overlay**: Copies `rootfs/workstation-alma/`.
     - **CI Note**: Automated CI workflow `.github/workflows/container-workstation-alma.yml`.
 
-11. **[webtop-alma.Containerfile](webtop-alma.Containerfile)**
+11. **[webtop.Containerfile](webtop.Containerfile)**
     - **Build Source**: `FROM ghcr.io/braccae/workstation-alma:workstation-alma` (overridable with `ARG BASE_IMAGE`).
     - **Role**: Rootless remote KDE Plasma 6 desktop streamed with Selkies 2.1. Inherits Plasma, Flatpak/Discover, portals, PipeWire and the VA-API/Vulkan stack from `workstation-alma`; adds the Selkies venv, EL10-built input/V4L2/fake-udev interposers, patched `plasma-nm`, a `core` user, and the KDE session overlay.
     - **Session model**: systemd is PID 1. Selkies/pixelflux owns `wayland-1`, KWin nests on it (`wayland-0` + Xwayland), and plasmashell runs inside. Selkies serves its own bundled dashboard; there is no nginx. Pasta publishes `127.0.0.1:30000` to container port 3000 with a fixed container address (`192.0.2.2/24`).
     - **Browsers**: Konqueror only. No Firefox/Chromium RPM or Flatpak is installed automatically; Flatpak/Discover are available for manual installs.
-    - **Overlay**: Copies `rootfs/webtop-alma/`.
-    - **CI Note**: Automated CI workflow `.github/workflows/container-webtop-alma.yml`.
+    - **Overlay**: Copies `rootfs/webtop/`.
+    - **CI Note**: Automated CI workflow `.github/workflows/container-webtop.yml`.
 
 ---
 
-### Bazzite Family (2 Containerfiles)
-
-11. **[webtop.Containerfile](webtop.Containerfile)**
-    - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-45 as base`.
-    - **Role**: Browser-accessible KDE Wayland desktop streaming environment running inside an unprivileged rootless container. Selkies 2.1 provides the compositor (pixelflux) and audio engine (pcmflux); nginx reverse-proxies the dashboard and websocket on port 3000, and KWin runs nested on Selkies' compositor.
-    - **Overlay**: Copies `rootfs/common/` and `rootfs/webtop/`.
-    - **CI Note**: Automated CI workflow `.github/workflows/container-webtop.yml`.
+### Bazzite Family (1 Containerfile)
 
 12. **[workstation.Containerfile](workstation.Containerfile)**
     - **Build Source**: `FROM ghcr.io/ublue-os/bazzite:stable-45 AS base`.
@@ -112,7 +105,6 @@ This repository maintains 13 Containerfiles across two primary OS families: **Al
 | `.github/workflows/container-k3s.yml` | [k3s.Containerfile](k3s.Containerfile) | Push to `main`, `k3s.Containerfile` | None |
 | `.github/workflows/container-kmods.yml` | [kmods.Containerfile](kmods.Containerfile)<br>[kmods-bundle.Containerfile](kmods-bundle.Containerfile) | Push to `main`, `kmods*.Containerfile`, `build-zfs.sh` | Dispatches `container.yml` and `container-workstation.yml` |
 | `.github/workflows/container-workstation.yml` | [workstation.Containerfile](workstation.Containerfile) | Push to `main`, `workstation.Containerfile`, `rootfs/workstation/**` | None |
-| `.github/workflows/container-workstation-alma.yml` | [workstation-alma.Containerfile](workstation-alma.Containerfile) | Push to `main`, `workstation-alma.Containerfile`, `rootfs/workstation-alma/**` | Triggers `container-webtop-alma.yml` |
-| `.github/workflows/container-webtop-alma.yml` | [webtop-alma.Containerfile](webtop-alma.Containerfile) | Push to `main`, `webtop-alma.Containerfile`, `webtop-alma.container`, `rootfs/webtop-alma/**`, `build/plasma-nm/**`, `build/justfile` | None |
+| `.github/workflows/container-workstation-alma.yml` | [workstation-alma.Containerfile](workstation-alma.Containerfile) | Push to `main`, `workstation-alma.Containerfile`, `rootfs/workstation-alma/**` | Triggers `container-webtop.yml` |
+| `.github/workflows/container-webtop.yml` | [webtop.Containerfile](webtop.Containerfile) | Push to `main`, `webtop.Containerfile`, `webtop.container`, `rootfs/webtop/**`, `build/plasma-nm/**`, `build/cua-kwin-target-helper/**`, `build/justfile` | None |
 | `.github/workflows/container-dx.yml` | [dx.Containerfile](dx.Containerfile) | Push to `main`, `dx.Containerfile`, `rootfs/common/**` | None |
-| `.github/workflows/container-webtop.yml` | [webtop.Containerfile](webtop.Containerfile) | Push to `main`, `webtop.Containerfile`, `rootfs/webtop/**` | None |

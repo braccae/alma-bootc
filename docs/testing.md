@@ -40,7 +40,7 @@ flowchart LR
 ### 2. `rootless-systemd` (Containerized Systemd as Unprivileged User)
 
 - **Description**: Runs the container image under rootless Podman with systemd enabled as PID 1 (`podman run --systemd=always`) under a normal, non-root user account.
-- **Typical Use Case**: The [webtop.Containerfile](webtop.Containerfile) and [webtop-alma.Containerfile](webtop-alma.Containerfile) desktop containers, or service quadlets.
+- **Typical Use Case**: The [webtop.Containerfile](webtop.Containerfile) desktop container, or service quadlets.
 - **Execution Command**:
   ```bash
   podman run -d \

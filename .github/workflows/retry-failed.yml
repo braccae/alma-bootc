@@ -14,7 +14,6 @@ on:
       - "DX Container"
       - "HCI Container"
       - "Webtop Container"
-      - "Webtop Alma Container"
       - "Build and push qcow2 image"
     types:
       - completed

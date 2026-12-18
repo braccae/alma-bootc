@@ -1153,72 +1153,14 @@ configure-alma-workstation:
     firewall-offline-cmd --zone=public --add-service=mdns
     authselect enable-feature with-fingerprint
 
-# --- Webtop (Fedora/Bazzite & AlmaLinux) --------------------------------------
-
-# Fetch plasma-nm SRPM and install its build dependencies (cacheable layer before patching)
-[group('webtop')]
-prepare-plasma-nm-builddeps version="6.8.4" release="1.fc45":
-    #!/usr/bin/env bash
-    # plasma-nm draws "network-unavailable" for Tun/Veth devices, which is
-    # exactly what a container uplink is (pasta tap / netavark veth). Prepare the
-    # SRPM and its builddeps in /tmp/rpmbuild because /root is a dangling symlink
-    # to /var/roothome on this base.
-    set -euo pipefail
-
-    VERSION="{{version}}"
-    RELEASE="{{release}}"
-
-    dnf5 install -y dnf5-plugins rpm-build curl
-    mkdir -p /tmp/srpm \
-             /tmp/rpmbuild/BUILD \
-             /tmp/rpmbuild/RPMS \
-             /tmp/rpmbuild/SOURCES \
-             /tmp/rpmbuild/SPECS \
-             /tmp/rpmbuild/SRPMS
-    curl -fsSL -o "/tmp/srpm/plasma-nm-${VERSION}-${RELEASE}.src.rpm" \
-        "https://kojipkgs.fedoraproject.org/packages/plasma-nm/${VERSION}/${RELEASE}/src/plasma-nm-${VERSION}-${RELEASE}.src.rpm"
-    KF6_VER="$(rpm -q --qf '%{VERSION}' kf6-kcoreaddons 2>/dev/null || true)"
-    rpm -i --define "_topdir /tmp/rpmbuild" /tmp/srpm/plasma-nm-*.src.rpm
-    dnf5 builddep -y /tmp/rpmbuild/SPECS/plasma-nm.spec
-    # Keep KF6 6.x packages aligned with the base image's pinned KF6 version
-    # (Bazzite may exclude newer Qt6 updates, causing dnf5 builddep to upgrade
-    # a subset of kf6-* packages while others stay pinned, breaking CMake).
-    if [ -n "$KF6_VER" ]; then
-        mismatched=()
-        while read -r pkg ver; do
-            if [[ "$ver" == 6.* ]] && [ "$ver" != "$KF6_VER" ]; then
-                mismatched+=("${pkg}-${KF6_VER}-*")
-            fi
-        done < <(rpm -qa --qf '%{NAME} %{VERSION}\n' 'kf6-*')
-        if [ "${#mismatched[@]}" -gt 0 ]; then
-            dnf5 install -y --allowerasing "${mismatched[@]}"
-        fi
-    fi
-
-# Apply local tun/veth patch to plasma-nm and build binary RPMs into /tmp/rpmbuild/RPMS
-[group('webtop')]
-build-plasma-nm patch_dir="/tmp/plasma-nm":
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    PATCH_DIR="{{patch_dir}}"
-    if [ ! -f /tmp/rpmbuild/SPECS/plasma-nm.spec ]; then
-        just -f "{{justfile()}}" prepare-plasma-nm-builddeps
-    fi
-
-    sed -i 's/^Release:.*/Release: 1%{?dist}.webtop1/' /tmp/rpmbuild/SPECS/plasma-nm.spec
-    cp "${PATCH_DIR}/0001-plasma-nm-treat-tun-veth-as-wired.patch" /tmp/rpmbuild/SOURCES/
-    if ! grep -q '^Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec; then
-        sed -i '/^Release:/a Patch0: 0001-plasma-nm-treat-tun-veth-as-wired.patch' /tmp/rpmbuild/SPECS/plasma-nm.spec
-    fi
-    rpmbuild -bb --nodeps --define "_topdir /tmp/rpmbuild" /tmp/rpmbuild/SPECS/plasma-nm.spec
+# --- Webtop (AlmaLinux) -------------------------------------------------------
 
 # Upgrade only already-installed plasma-nm subpackages from built RPMs
 [group('webtop')]
 install-plasma-nm rpms_dir="/tmp/plasma-nm-rpms":
     #!/usr/bin/env bash
     # Upgrade only the plasma-nm subpackages the base image already has; the SRPM
-    # also emits VPN plugins/debuginfo that should not be pulled in. dnf5's
+    # also emits VPN plugins/debuginfo that should not be pulled in. dnf's
     # "upgrade <rpm>" ignores local files, so install each existing package by path.
     set -euo pipefail
 
@@ -1240,27 +1182,6 @@ install-plasma-nm rpms_dir="/tmp/plasma-nm-rpms":
         exit 1
     fi
     rpm -Uvh --replacepkgs --oldpackage "${rpms[@]}"
-
-# Install runtime dependencies for the Fedora/Bazzite webtop image
-[group('webtop')]
-install-webtop-fedora-deps:
-    # Runtime dependencies: nginx front-end, mesa for the compositor and AMD
-    # VA-API, the Intel iHD VA-API driver for Arc/Gen graphics, pciutils, xauth
-    # for KWin's Xwayland, and venv/pip tooling for Selkies.
-    dnf5 install -y \
-        nginx \
-        python3-pip \
-        mesa-dri-drivers \
-        libva-intel-media-driver \
-        pciutils \
-        vte291 \
-        jq \
-        tar \
-        gzip \
-        ca-certificates \
-        curl \
-        xorg-x11-xauth \
-        vulkan-tools
 
 # Build and install the optional Cua KWin target helper into KWin's effect plugin namespace
 [group('webtop')]
@@ -1365,64 +1286,6 @@ install-selkies version="2.1.0" use_uv="false":
     esac
     rm -rf /tmp/uv-cache
 
-# Configure Fedora/Bazzite webtop: interposer symlink, nginx, container DNS, webtop user, units, compat symlinks
-[group('webtop')]
-configure-webtop-fedora:
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    # Upstream ships the joystick interposer as a copy of the input one.
-    ln -sf selkies_input_interposer.so /usr/lib/selkies_joystick_interposer.so
-
-    # Replace nginx default config
-    rm -f /etc/nginx/conf.d/default.conf
-
-    # Container DNS: keep podman's /etc/resolv.conf and resolve through it directly.
-    # NetworkManager would replace it with container DHCP DNS (169.254.1.1) and
-    # Fedora's nsswitch stops at "resolve [!UNAVAIL=return]" before reaching "dns".
-    mkdir -p /etc/NetworkManager/conf.d
-    printf '[main]\ndns=none\n' > /etc/NetworkManager/conf.d/99-webtop-dns.conf
-    sed -i 's/^hosts:.*/hosts:      files dns/' /etc/nsswitch.conf
-    if [ -d /usr/share/factory/etc ]; then
-        cp -a /etc/nsswitch.conf /usr/share/factory/etc/nsswitch.conf
-    fi
-    systemctl disable systemd-resolved.service 2>/dev/null || true
-
-    # Webtop user setup
-    if ! id webtop >/dev/null 2>&1; then
-        useradd -m -u 1000 -G wheel webtop
-    fi
-    usermod -U webtop
-    passwd -d webtop
-    echo "webtop ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/webtop
-
-    # Disable display managers & hardware-specific units inside the container
-    systemctl disable plasmalogin.service sddm.service 2>/dev/null || true
-    systemctl disable cardwired.service 2>/dev/null || true
-
-    chmod +x /usr/local/bin/start-webtop.sh \
-             /usr/local/bin/webtop-gpu-report \
-             /usr/local/bin/webtop-appimage-run \
-             /usr/local/bin/webtop-nm-uplink \
-             /usr/local/bin/webtop-entrypoint \
-             /usr/local/bin/webtop-wait-tailscale
-
-    # Strip kwin_wayland file caps that cause EPERM in rootless containers
-    setcap -r /usr/bin/kwin_wayland || true
-
-    # Compat symlinks: Steam calls /sbin/ldconfig, tailscaled unit calls
-    # /usr/sbin/tailscaled, and WARP firewall calls /usr/sbin/nft, while Fedora
-    # installs all three under /usr/bin.
-    [ -e /usr/sbin/ldconfig ] || ln -s ../bin/ldconfig /usr/sbin/ldconfig
-    ln -sf ../bin/tailscaled /usr/sbin/tailscaled
-    ln -sf ../bin/nft /usr/sbin/nft
-
-    systemctl enable \
-        webtop.service \
-        webtop-nm-uplink.service \
-        webtop-flatpak-appstream.service
-    systemctl enable etc-overlay-sync.service 2>/dev/null || true
-
 # Build Selkies native interposers and fake-udev from upstream source (EL10)
 [group('webtop')]
 build-selkies-addons version="2.1.0":
@@ -1440,7 +1303,7 @@ build-selkies-addons version="2.1.0":
 
 # Download EPEL plasma-nm SRPM, apply EL10 tun/veth patch, and build binary RPMs into /tmp/rpmbuild/RPMS
 [group('webtop')]
-build-plasma-nm-el10 patch_dir="/tmp/plasma-nm":
+build-plasma-nm patch_dir="/tmp/plasma-nm":
     #!/usr/bin/env bash
     set -euo pipefail
     dnf install -y dnf-plugins-core rpm-build cpio xz tar curl patch
@@ -1465,7 +1328,7 @@ build-plasma-nm-el10 patch_dir="/tmp/plasma-nm":
 
 # Install webtop-specific packages on top of workstation-alma (no extra browser)
 [group('webtop')]
-install-webtop-alma-deps:
+install-webtop-deps:
     # Packages that are webtop-specific or not guaranteed by workstation-alma.
     # No browser is installed here: Konqueror is the only browser in the base.
     dnf install -y \
@@ -1480,9 +1343,9 @@ install-webtop-alma-deps:
         jq
     dnf remove -y bluedevil bluez-obexd kinfocenter
 
-# Configure Alma webtop: interposer symlink, core user, factory /etc sync, KDE defaults, XDG dirs, units, kwin caps
+# Configure webtop: interposer symlink, core user, factory /etc sync, KDE defaults, XDG dirs, units, kwin caps
 [group('webtop')]
-configure-webtop-alma:
+configure-webtop:
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -1541,7 +1404,7 @@ configure-webtop-alma:
     chown -R core:core /home/core/.config
 
     # Selkies' dashboard uploads into $HOME/Desktop; create XDG dirs up front.
-    mkdir -p /home/core/Desktop /home/core/Downloads /etc/webtop-alma
+    mkdir -p /home/core/Desktop /home/core/Downloads /etc/webtop
     chown -R core:core /home/core
     chmod +x /usr/local/bin/start-webtop.sh \
              /usr/local/bin/socket-activate-shim \
