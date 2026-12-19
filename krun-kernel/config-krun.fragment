@@ -1,0 +1,44 @@
+# krun guest kernel fragment.
+#
+# The stock libkrunfw config enables nf_tables but not the x_tables layer that
+# iptables-nft and Docker's iptables path still rely on. Without it dockerd
+# fails with "failed to add jump rules to ipv4 NAT table ... addrtype ...
+# missing kernel module" and `iptables -m addrtype/-m conntrack/-j MASQUERADE`
+# report "Extension ... not supported".
+#
+# NOTE: CONFIG_NFT_COMPAT *depends on* NETFILTER_XTABLES; it does not select
+# it. With CONFIG_NETFILTER_ADVANCED=y the default for NETFILTER_XTABLES is n,
+# so it must be set explicitly or olddefconfig will silently drop NFT_COMPAT.
+
+# --- required: iptables-nft / Docker bridge driver ---
+CONFIG_NETFILTER_XTABLES=y
+CONFIG_NFT_COMPAT=y
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
+CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+CONFIG_NETFILTER_XT_MATCH_MULTIPORT=y
+CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
+
+# --- cheap edge-case extras ---
+# XFS quota pool (XFS_FS and loop are already built in).
+CONFIG_XFS_QUOTA=y
+# tc/qdisc, assumed by several VPN and shaping tools.
+CONFIG_NET_SCHED=y
+# Kernel WireGuard for VPN containers (Tailscale only needs TUN, already in).
+CONFIG_WIREGUARD=y
+# Docker/podman network drivers.
+CONFIG_MACVLAN=y
+CONFIG_IPVLAN=y
+CONFIG_VXLAN=y
+# VLAN subinterfaces inside containers.
+CONFIG_VLAN_8021Q=y
+# ipset-based firewalls/blocklists (CrowdSec-style tooling).
+CONFIG_IP_SET=y
+CONFIG_NETFILTER_XT_SET=y
+# Debugging and per-process matching.
+CONFIG_NETFILTER_XT_TARGET_LOG=y
+CONFIG_NETFILTER_XT_MATCH_OWNER=y
+# Transparent proxy setups.
+CONFIG_NETFILTER_XT_TARGET_REDIRECT=y
+CONFIG_NETFILTER_XT_TARGET_TPROXY=y
+CONFIG_NETFILTER_XT_MATCH_SOCKET=y
