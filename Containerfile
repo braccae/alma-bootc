@@ -3,6 +3,41 @@ FROM quay.io/almalinuxorg/almalinux-bootc:10 AS base
 
 FROM ${KMODS_IMAGE} AS kmods
 
+# --- krun guest kernel (libkrunfw) builder ----------------------------------
+# Compiled in its own stage so the kernel toolchain (gcc, flex, bison, libelf)
+# never reaches the final image. The pins live in krun-kernel/krun.env.
+# See krun-kernel/README.md.
+FROM quay.io/almalinuxorg/almalinux-bootc:10 AS krunfw-builder
+RUN dnf install -y \
+        bc \
+        bison \
+        cpio \
+        curl \
+        diffutils \
+        elfutils-libelf-devel \
+        findutils \
+        flex \
+        gawk \
+        gcc \
+        git \
+        gzip \
+        make \
+        perl \
+        python3 \
+        python3-pip \
+        tar \
+    && dnf clean all \
+    && python3 -m pip install --no-cache-dir --target /opt/krun-python pyelftools
+ENV PYTHONPATH=/opt/krun-python
+WORKDIR /krun-kernel
+COPY krun-kernel/build.sh krun-kernel/config-krun.fragment krun-kernel/krun.env ./
+RUN JOBS="$(nproc)" ./build.sh \
+    && install -d /krunfw \
+    && cp out/libkrunfw.so.*.* /krunfw/ \
+    && so="$(basename /krunfw/libkrunfw.so.*.*)" \
+    && readelf -d "/krunfw/${so}" | sed -n 's/.*SONAME.*\[\(libkrunfw\.so\.[0-9]*\)\].*/\1/p' > /krunfw/abi \
+    && test -s /krunfw/abi
+
 FROM base AS final
 ARG TARGETARCH
 LABEL containers.bootc 1
@@ -26,6 +61,28 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-selinux-tools && \
     just -f /tmp/build.justfile install-podman-krun && \
     just -f /tmp/build.justfile cleanup-dnf
+
+# --- krun guest kernel (libkrunfw) ------------------------------------------
+# Built in the krunfw-builder stage above; only the shared library is copied
+# here. The stock libkrunfw guest kernel has nf_tables but no x_tables, which
+# breaks Docker's iptables-nft path inside krun VMs. libkrun dlopens
+# libkrunfw.so.<abi> at runtime, so the SONAME symlink chain is the runtime
+# contract; `abi` is written by the builder stage.
+COPY --from=krunfw-builder /krunfw/ /usr/lib64/
+RUN set -e; \
+    so="$(basename /usr/lib64/libkrunfw.so.*.*)"; \
+    abi="$(cat /usr/lib64/abi)"; \
+    rm -f /usr/lib64/abi; \
+    ln -sf "${so}" "/usr/lib64/${abi}"; \
+    ln -sf "${abi}" /usr/lib64/libkrunfw.so; \
+    (restorecon -RF /usr/lib64/libkrunfw.so* || true); \
+    ldconfig; \
+    krun_abi="$(grep -ao 'libkrunfw\.so\.[0-9]*' /usr/lib64/libkrun.so.1 | head -1)"; \
+    if [ "${krun_abi}" != "${abi}" ]; then \
+        echo "libkrun expects ${krun_abi}, installed ${abi}; update krun-kernel/krun.env" >&2; \
+        exit 1; \
+    fi; \
+    ldconfig -p | grep -qF "${abi}"
 
 # --- Third-party security & networking RPMs (Wazuh, CrowdSec, WARP) ---------
 # Separated from core OS RPMs so third-party repo updates don't invalidate the

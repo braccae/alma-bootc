@@ -137,6 +137,20 @@ The [build/scripts/](build/scripts/) directory houses reusable shell and Python 
 
 ---
 
+## krun Guest Kernel: `krun-kernel/`
+
+The base Alma image ships a custom `libkrunfw` guest kernel so that `krun` (crun in libkrun mode) can run Docker-in-Docker sandboxes with working iptables. The stock guest kernel enables `nf_tables` but not the `x_tables` compatibility layer, so dockerd fails with `failed to add jump rules to ipv4 NAT table ... addrtype ... missing kernel module`.
+
+- [krun-kernel/krun.env](krun-kernel/krun.env) - pinned libkrunfw ABI, version and guest kernel version.
+- [krun-kernel/config-krun.fragment](krun-kernel/config-krun.fragment) - kconfig fragment appended to the upstream defconfig. It sets `CONFIG_NETFILTER_XTABLES` explicitly because `CONFIG_NFT_COMPAT` only *depends on* it, plus the addrtype/conntrack/comment/multiport matches and the MASQUERADE target, and a small set of edge-case extras (XFS quota, WireGuard, macvlan/ipvlan/vxlan, ipset).
+- [krun-kernel/build.sh](krun-kernel/build.sh) - clones libkrunfw at the pinned tag, applies the fragment, builds, and asserts the resulting SONAME, kernel version and required symbols.
+- [Containerfile](Containerfile) builds it in the `krunfw-builder` stage and copies only `libkrunfw.so` into the final image, so the kernel toolchain (gcc/flex/bison/libelf) never reaches the image. The final stage recreates the SONAME symlinks and asserts that the ABI expected by `libkrun.so.1` matches - `libkrun.so.1` dlopens `libkrunfw.so.<abi>`, so the symlink chain is the runtime contract.
+- [.github/workflows/update-krun-kernel.yml](.github/workflows/update-krun-kernel.yml) runs weekly: it resolves the newest libkrunfw in the pinned ABI line, rebuilds both architectures as a gate, and opens a PR updating `krun.env`.
+
+See [krun-kernel/README.md](krun-kernel/README.md) for the full rationale and maintenance notes.
+
+---
+
 ## Disk and Installer Image Configurations
 
 Located in `build/`, these TOML configuration files define how `quay.io/centos-bootc/bootc-image-builder:latest` partitions and initializes bare-metal and VM disk images:
