@@ -1,0 +1,123 @@
+name: Update krun kernel
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      version: ${{ steps.sync.outputs.version }}
+      kernel: ${{ steps.sync.outputs.kernel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve latest libkrunfw
+        id: sync
+        run: |
+          ./krun-kernel/sync-upstream.sh --write
+          if git diff --quiet -- krun-kernel/krun.env; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$(sed -n 's/^LIBKRUNFW_VERSION=//p' krun-kernel/krun.env)" >> "$GITHUB_OUTPUT"
+            echo "kernel=$(sed -n 's/^KERNEL_VERSION=//p' krun-kernel/krun.env)" >> "$GITHUB_OUTPUT"
+            git diff -- krun-kernel/krun.env
+          fi
+
+      - name: Upload pin
+        if: steps.sync.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: krun-env
+          path: krun-kernel/krun.env
+
+  build-check:
+    needs: resolve
+    if: needs.resolve.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download pin
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: krun-env
+          path: krun-kernel/
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential flex bison libelf-dev bc perl \
+            python3 python3-pyelftools wget
+
+      - name: Build libkrunfw
+        run: ARCH=${{ matrix.arch }} JOBS="$(nproc)" ./krun-kernel/build.sh
+
+  open-pr:
+    needs: [resolve, build-check]
+    if: needs.resolve.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download pin
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: krun-env
+          path: krun-kernel/
+
+      - name: Create pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          KERNEL: ${{ needs.resolve.outputs.kernel }}
+        run: |
+          branch="chore/krun-kernel-v${VERSION}"
+          existing="$(gh pr list --head "${branch}" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "${existing}" ]; then
+            echo "PR #${existing} already open for ${branch}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${branch}"
+          git add krun-kernel/krun.env
+          git commit -m "chore(krun): bump libkrunfw to ${VERSION} (kernel ${KERNEL})"
+          git push -u origin "${branch}"
+
+          {
+            echo "Automated libkrunfw update for ABI $(sed -n 's/^LIBKRUNFW_ABI=//p' krun-kernel/krun.env)."
+            echo
+            echo "- libkrunfw: ${VERSION}"
+            echo "- guest kernel: ${KERNEL}"
+            echo
+            echo "Both architectures built successfully in the \`build-check\` job of this workflow run."
+            echo "The Alma Container workflow is not triggered by pull requests: dispatch it on this branch before merging."
+          } > /tmp/pr-body.md
+
+          gh pr create \
+            --title "chore(krun): bump libkrunfw to ${VERSION}" \
+            --body-file /tmp/pr-body.md \
+            --base main \
+            --head "${branch}"

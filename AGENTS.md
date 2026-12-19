@@ -49,6 +49,7 @@ This repository maintains bootable container (`bootc`) operating system images, 
 │   └── variants.md             # Complete matrix of all Containerfiles
 ├── justfile                    # Root workspace automation recipes
 ├── keys/                       # Secure Boot MOK keys for kernel module signing
+├── krun-kernel/                # Custom libkrunfw guest kernel (xtables fragment, build.sh)
 ├── quadlets/                   # Example systemd quadlet container definitions
 ├── repos/                      # RPM repository configuration files
 └── rootfs/                     # Layered filesystem overlays
