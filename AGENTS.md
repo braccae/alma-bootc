@@ -152,3 +152,4 @@ Full contribution and style conventions are documented in [docs/conventions.md](
 - [docs/testing.md](docs/testing.md) - 4 run-mode testing contracts, criteria, and reproduction.
 - [docs/conventions.md](docs/conventions.md) - Workflow, branching, worktrees, and commit conventions.
 - [docs/backup.md](docs/backup.md) - Current Borgmatic setup and target migration to Restic + Databasus.
+- [docs/openbao-agent.md](docs/openbao-agent.md) - OpenBao agent, homelab PKI trust, per-service certificate instances, and container trust.

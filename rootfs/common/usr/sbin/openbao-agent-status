@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Print a compact status summary for an OpenBao agent instance (default: host).
+set -euo pipefail
+
+instance="${1:-host}"
+case "$instance" in
+    *[!A-Za-z0-9_.-]*|''|.*|*..*)
+        echo "openbao-agent-status: invalid instance name: $instance" >&2
+        exit 1
+        ;;
+esac
+
+STATE_ROOT="${OPENBAO_STATE_ROOT:-/var/lib/openbao}"
+CONFIG_ROOT="${OPENBAO_CONFIG_ROOT:-/etc/openbao-agent}"
+ANCHOR="${OPENBAO_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem}"
+HOST_CERT="${OPENBAO_HOST_CERT:-/etc/pki/tls/certs/host.crt}"
+HOST_IDENTITY="${OPENBAO_IDENTITY_FILE:-/run/openbao-agent/host/identity.json}"
+CONFIG="${CONFIG_ROOT}/${instance}/agent.hcl"
+STATE="${STATE_ROOT}/${instance}"
+STAGING="${STATE}/staging"
+
+echo "instance: ${instance}"
+if [ -f "$CONFIG" ]; then
+    echo "config: ${CONFIG} ($(stat -c '%U:%G %a' "$CONFIG"))"
+else
+    echo "config: missing"
+fi
+for f in role-id secret-id; do
+    if [ -f "${STATE}/${f}" ]; then
+        echo "${f}: present ($(stat -c '%U:%G %a' "${STATE}/${f}"))"
+    else
+        echo "${f}: missing"
+    fi
+done
+
+if command -v systemctl >/dev/null 2>&1; then
+    for unit in "openbao-agent@${instance}.service" "openbao-cert-install@${instance}.service" "openbao-cert-install@${instance}.path"; do
+        printf '%s: %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+    done
+fi
+
+if [ "$instance" = "host" ]; then
+    if [ -f "$HOST_IDENTITY" ]; then
+        echo "identity: $(tr -d '\n' < "$HOST_IDENTITY")"
+    else
+        echo "identity: missing"
+    fi
+    if [ -f "$ANCHOR" ]; then
+        echo "trust anchor: ${ANCHOR} ($(openssl x509 -in "$ANCHOR" -noout -subject 2>/dev/null || echo unreadable))"
+    else
+        echo "trust anchor: missing"
+    fi
+    if [ -f "$HOST_CERT" ]; then
+        echo "host certificate: $(openssl x509 -in "$HOST_CERT" -noout -subject -enddate 2>/dev/null | tr '\n' ' ')"
+    else
+        echo "host certificate: missing"
+    fi
+fi
+
+if [ -d "$STAGING" ]; then
+    echo "staging:"
+    find "$STAGING" -maxdepth 1 -type f -printf '  %f (%s bytes, %TY-%Tm-%TdT%TH:%TM:%TS)\n' 2>/dev/null | sort || true
+else
+    echo "staging: missing"
+fi

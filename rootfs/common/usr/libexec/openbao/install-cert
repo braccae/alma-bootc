@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# Validate and atomically install OpenBao-issued PKI material for one instance.
+#
+# Invoked as root by openbao-cert-install@<instance>.service. The unprivileged
+# agent only writes to /var/lib/openbao/<instance>/staging; this helper owns
+# validation, atomic replacement, SELinux labeling, CA trust refresh, and the
+# optional consumer reload.
+set -euo pipefail
+umask 077
+
+usage() {
+    echo "Usage: install-cert <instance>" >&2
+    exit 2
+}
+
+[ "$#" -eq 1 ] || usage
+INSTANCE="$1"
+[[ "$INSTANCE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || {
+    echo "openbao-cert-install: invalid instance name: $INSTANCE" >&2
+    exit 1
+}
+
+# Test seams (left at production defaults by the systemd units).
+STATE_ROOT="${OPENBAO_STATE_ROOT:-/var/lib/openbao}"
+CONFIG_ROOT="${OPENBAO_CONFIG_ROOT:-/etc/openbao-agent}"
+ANCHOR="${OPENBAO_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem}"
+HOST_CERT="${OPENBAO_HOST_CERT:-/etc/pki/tls/certs/host.crt}"
+HOST_KEY="${OPENBAO_HOST_KEY:-/etc/pki/tls/private/host.key}"
+HOST_IDENTITY="${OPENBAO_IDENTITY_FILE:-/run/openbao-agent/host/identity.json}"
+CA_BUNDLE="${OPENBAO_CA_BUNDLE:-/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem}"
+UPDATE_CA_TRUST="${OPENBAO_UPDATE_CA_TRUST_BIN:-update-ca-trust}"
+
+STAGING="${STATE_ROOT}/${INSTANCE}/staging"
+LAST_CHANGED=0
+
+die() {
+    echo "openbao-cert-install(${INSTANCE}): $*" >&2
+    exit 1
+}
+
+require_root() {
+    [ "$(id -u)" -eq 0 ] || die "must be run as root"
+}
+
+require_secure_root_file() {
+    local f="$1" mode
+    [ -f "$f" ] || die "missing required file: $f"
+    [ ! -L "$f" ] || die "refusing symlink: $f"
+    [ "$(stat -c '%u' "$f")" = "0" ] || die "must be owned by root: $f"
+    mode="$(stat -c '%a' "$f")"
+    if (( 8#$mode & 8#022 )); then
+        die "must not be group/world writable: $f"
+    fi
+}
+
+# Replace destination with source, preserving metadata and keeping the old file
+# available for rollback. Sets LAST_CHANGED=0/1.
+replace_file() {
+    local src="$1" dest="$2" mode="$3" owner="$4" group="$5"
+    local dir base tmp
+    dir="$(dirname "$dest")"
+    base="$(basename "$dest")"
+    mkdir -p "$dir"
+
+    if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+        chown -- "${owner}:${group}" "$dest" || die "chown ${owner}:${group} failed for $dest"
+        chmod -- "$mode" "$dest" || die "chmod $mode failed for $dest"
+        LAST_CHANGED=0
+        return 0
+    fi
+
+    tmp="$(mktemp "${dir}/.${base}.tmp.XXXXXX")" || die "mktemp failed in $dir"
+    if ! cp -- "$src" "$tmp" \
+        || ! chown -- "${owner}:${group}" "$tmp" \
+        || ! chmod -- "$mode" "$tmp"; then
+        rm -f -- "$tmp"
+        die "failed to stage $dest"
+    fi
+    mv -f -- "$tmp" "$dest"
+    LAST_CHANGED=1
+}
+
+backup_file() {
+    local dest="$1"
+    if [ -f "$dest" ]; then
+        local backup="${dest}.openbao-backup.$$"
+        cp -a -- "$dest" "$backup"
+        printf '%s' "$backup"
+    else
+        printf ''
+    fi
+}
+
+restore_file() {
+    local dest="$1" backup="$2"
+    if [ -n "$backup" ] && [ -f "$backup" ]; then
+        mv -f -- "$backup" "$dest"
+    else
+        rm -f -- "$dest"
+    fi
+}
+
+apply_selinux_label() {
+    local path="$1" selinux_type="${2:-}"
+    [ -e "$path" ] || return 0
+    if ! command -v getenforce >/dev/null 2>&1; then
+        return 0
+    fi
+    [ "$(getenforce 2>/dev/null || true)" != "Disabled" ] || return 0
+    if [ -n "$selinux_type" ]; then
+        chcon -t "$selinux_type" -- "$path" || die "failed to label $path as $selinux_type"
+    elif command -v restorecon >/dev/null 2>&1; then
+        restorecon -F -- "$path" >/dev/null 2>&1 || true
+    fi
+}
+
+validate_root_ca() {
+    local root="$1"
+    openssl x509 -in "$root" -noout >/dev/null 2>&1 || die "invalid root CA certificate: $root"
+    openssl verify -CAfile "$root" "$root" >/dev/null 2>&1 || die "root certificate is not self-signed: $root"
+    openssl x509 -in "$root" -noout -ext basicConstraints 2>/dev/null \
+        | grep -Eq 'CA:TRUE' || die "root certificate is not a CA: $root"
+}
+
+validate_cert_key_chain() {
+    local cert="$1" key="$2" chain="$3" trust_anchor="$4"
+    local cert_pub key_pub
+
+    openssl x509 -in "$cert" -noout >/dev/null 2>&1 || die "invalid certificate: $cert"
+    openssl pkey -in "$key" -pubout -passin pass: >/dev/null 2>&1 || die "invalid private key: $key"
+    [ -s "$chain" ] || die "empty CA chain: $chain"
+    [ -s "$trust_anchor" ] || die "trust anchor is missing: $trust_anchor"
+
+    cert_pub="$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null)" || die "cannot read certificate public key"
+    key_pub="$(openssl pkey -in "$key" -pubout -passin pass: 2>/dev/null)" || die "cannot read private key public key"
+    [ "$cert_pub" = "$key_pub" ] || die "certificate and private key do not match"
+
+    openssl verify -CAfile "$trust_anchor" -untrusted "$chain" "$cert" >/dev/null 2>&1 \
+        || die "certificate does not verify against the expected root CA"
+    openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 \
+        || die "certificate is expired"
+}
+
+trim() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+validate_expected_sans() {
+    local cert="$1" expected_dns="$2" expected_ips="$3"
+    [ -n "$expected_dns" ] || [ -n "$expected_ips" ] || return 0
+
+    python3 - "$cert" "$expected_dns" "$expected_ips" <<'PY' || die "certificate SAN validation failed"
+import ipaddress
+import re
+import subprocess
+import sys
+
+cert, expected_dns, expected_ips = sys.argv[1:4]
+out = subprocess.check_output(
+    ["openssl", "x509", "-in", cert, "-noout", "-ext", "subjectAltName"],
+    text=True,
+    stderr=subprocess.DEVNULL,
+)
+cert_dns = {m.lower().rstrip(".") for m in re.findall(r"(?:^|[,\s])DNS:([^,\s]+)", out)}
+cert_ips = set()
+for raw in re.findall(r"(?:^|[,\s])IP Address:([^,\s]+)", out):
+    try:
+        cert_ips.add(ipaddress.ip_address(raw.strip()))
+    except ValueError:
+        pass
+
+missing = []
+for item in expected_dns.split(","):
+    item = item.strip().lower().rstrip(".")
+    if item and item not in cert_dns:
+        missing.append(f"DNS:{item}")
+for item in expected_ips.split(","):
+    item = item.strip()
+    if not item:
+        continue
+    try:
+        normalized = ipaddress.ip_address(item)
+    except ValueError:
+        missing.append(f"invalid expected IP {item}")
+        continue
+    if normalized not in cert_ips:
+        missing.append(f"IP:{normalized}")
+if missing:
+    print("certificate is missing expected SAN(s): " + ", ".join(missing), file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+
+run_update_ca_trust() {
+    "$UPDATE_CA_TRUST" extract || die "update-ca-trust extract failed"
+    if [ -z "${OPENBAO_SKIP_CONTAINER_SYNC:-}" ] && [ -x /usr/libexec/openbao/sync-container-trust ]; then
+        /usr/libexec/openbao/sync-container-trust || die "container trust sync failed"
+    fi
+}
+
+run_reload_command() {
+    local command="$1"
+    [ -n "$command" ] || return 0
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 60s bash -c "$command" || return 1
+    else
+        bash -c "$command" || return 1
+    fi
+}
+
+read_host_install_conf() {
+    local spec="${CONFIG_ROOT}/host/install.conf"
+    HOST_RELOAD_COMMAND=""
+    [ -f "$spec" ] || return 0
+    require_secure_root_file "$spec"
+    local line key value
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        [[ "$line" == *=* ]] || die "invalid line in $spec"
+        key="$(trim "${line%%=*}")"
+        value="$(trim "${line#*=}")"
+        case "$key" in
+            reload_command) HOST_RELOAD_COMMAND="$value" ;;
+            *) die "unsupported key '$key' in $spec (only reload_command is accepted)" ;;
+        esac
+    done < "$spec"
+}
+
+host_expected_sans() {
+    [ -f "$HOST_IDENTITY" ] || die "host identity file is missing: $HOST_IDENTITY"
+    local identity_output
+    identity_output="$(python3 - "$HOST_IDENTITY" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+dns = data.get("dns_names")
+if not isinstance(dns, list) or not dns:
+    dns = [data.get("fqdn"), data.get("short_name")]
+dns = [str(v) for v in dns if v]
+ips = data.get("ips") or []
+if not isinstance(ips, list):
+    raise SystemExit("identity ips must be a list")
+print(",".join(dns))
+print(",".join(str(v) for v in ips))
+PY
+)" || die "cannot parse host identity file: $HOST_IDENTITY"
+    HOST_EXPECTED_DNS="$(printf '%s\n' "$identity_output" | sed -n '1p')"
+    HOST_EXPECTED_IPS="$(printf '%s\n' "$identity_output" | sed -n '2p')"
+    [ -n "$HOST_EXPECTED_DNS" ] || die "host identity file has no DNS names: $HOST_IDENTITY"
+}
+
+install_host() {
+    local root_src="${STAGING}/root-ca.pem"
+    local cert_src="${STAGING}/cert.pem" key_src="${STAGING}/key.pem" chain_src="${STAGING}/ca-chain.pem"
+    local trust_anchor="" anchor_changed=0 leaf_changed=0
+    local backup_anchor="" backup_cert="" backup_key=""
+    local have_any_leaf=0 cert_changed=0 key_changed=0
+    local expected_dns="" expected_ips="" reload_command=""
+
+    [ -d "$STAGING" ] || die "missing staging directory: $STAGING"
+
+    if [ -f "$root_src" ]; then
+        validate_root_ca "$root_src"
+        backup_anchor="$(backup_file "$ANCHOR")"
+        replace_file "$root_src" "$ANCHOR" 0644 root root
+        anchor_changed="$LAST_CHANGED"
+        apply_selinux_label "$ANCHOR" ""
+        if [ "$anchor_changed" = 1 ] || [ ! -f "$CA_BUNDLE" ]; then
+            if ! run_update_ca_trust; then
+                restore_file "$ANCHOR" "$backup_anchor"
+                run_update_ca_trust || true
+                die "update-ca-trust failed; restored previous trust anchor"
+            fi
+        fi
+        if [ -n "$backup_anchor" ]; then
+            rm -f -- "$backup_anchor"
+        fi
+        trust_anchor="$ANCHOR"
+    elif [ -f "$ANCHOR" ]; then
+        validate_root_ca "$ANCHOR"
+        trust_anchor="$ANCHOR"
+        if [ ! -f "$CA_BUNDLE" ]; then
+            run_update_ca_trust
+        fi
+    fi
+
+    for f in "$cert_src" "$key_src" "$chain_src"; do
+        if [ -f "$f" ]; then
+            have_any_leaf=1
+        fi
+    done
+    if [ "$have_any_leaf" = 0 ]; then
+        return 0
+    fi
+    [ -f "$cert_src" ] && [ -f "$key_src" ] && [ -f "$chain_src" ] \
+        || die "incomplete host leaf staging (need cert.pem, key.pem and ca-chain.pem)"
+    [ -n "$trust_anchor" ] || die "host leaf staged without a root CA in staging or trust anchor"
+
+    # Detect whether the leaf material is actually changing before validating
+    # SANs against the current identity. This lets an existing valid cert stay
+    # installed when a DHCP address changed and the cached cert has not yet been
+    # renewed.
+    if [ -f "$HOST_CERT" ] && cmp -s "$cert_src" "$HOST_CERT"; then
+        cert_changed=0
+        if [ -f "$HOST_KEY" ] && cmp -s "$key_src" "$HOST_KEY"; then
+            key_changed=0
+        else
+            key_changed=1
+        fi
+    else
+        cert_changed=1
+        key_changed=1
+    fi
+
+    validate_cert_key_chain "$cert_src" "$key_src" "$chain_src" "$trust_anchor"
+    if [ "$cert_changed" = 1 ] || [ "$key_changed" = 1 ]; then
+        host_expected_sans
+        expected_dns="$HOST_EXPECTED_DNS"
+        expected_ips="$HOST_EXPECTED_IPS"
+        validate_expected_sans "$cert_src" "$expected_dns" "$expected_ips"
+        read_host_install_conf
+        reload_command="$HOST_RELOAD_COMMAND"
+    fi
+
+    backup_cert="$(backup_file "$HOST_CERT")"
+    backup_key="$(backup_file "$HOST_KEY")"
+    replace_file "$cert_src" "$HOST_CERT" 0644 root root
+    cert_changed="$LAST_CHANGED"
+    apply_selinux_label "$HOST_CERT" ""
+    replace_file "$key_src" "$HOST_KEY" 0600 root root
+    key_changed="$LAST_CHANGED"
+    apply_selinux_label "$HOST_KEY" ""
+
+    if [ "$cert_changed" = 1 ] || [ "$key_changed" = 1 ]; then
+        leaf_changed=1
+    fi
+
+    if [ "$leaf_changed" = 1 ] && [ -n "$reload_command" ]; then
+        if ! run_reload_command "$reload_command"; then
+            restore_file "$HOST_CERT" "$backup_cert"
+            restore_file "$HOST_KEY" "$backup_key"
+            apply_selinux_label "$HOST_CERT" ""
+            apply_selinux_label "$HOST_KEY" ""
+            die "host reload command failed; restored previous certificate"
+        fi
+    fi
+
+    if [ -n "$backup_cert" ]; then
+        rm -f -- "$backup_cert"
+    fi
+    if [ -n "$backup_key" ]; then
+        rm -f -- "$backup_key"
+    fi
+}
+
+parse_install_conf() {
+    local spec="${CONFIG_ROOT}/${INSTANCE}/install.conf"
+    declare -gA CONF=(
+        [owner]="root"
+        [group]="root"
+        [cert_mode]="0644"
+        [key_mode]="0600"
+        [selinux_cert_type]=""
+        [selinux_key_type]=""
+        [reload_command]=""
+        [expected_dns]=""
+        [expected_ips]=""
+    )
+    require_secure_root_file "$spec"
+
+    local line key value
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        [[ "$line" == *=* ]] || die "invalid line in $spec"
+        key="$(trim "${line%%=*}")"
+        value="$(trim "${line#*=}")"
+        case "$key" in
+            cert_dest|key_dest|owner|group|cert_mode|key_mode|selinux_cert_type|selinux_key_type|reload_command|expected_dns|expected_ips)
+                CONF["$key"]="$value"
+                ;;
+            *)
+                die "unknown key '$key' in $spec"
+                ;;
+        esac
+    done < "$spec"
+
+    [ -n "${CONF[cert_dest]:-}" ] || die "install.conf is missing cert_dest"
+    [ -n "${CONF[key_dest]:-}" ] || die "install.conf is missing key_dest"
+    [[ "${CONF[cert_dest]}" == /* ]] || die "cert_dest must be an absolute path"
+    [[ "${CONF[key_dest]}" == /* ]] || die "key_dest must be an absolute path"
+    [ "${CONF[cert_dest]}" != "${CONF[key_dest]}" ] || die "cert_dest and key_dest must differ"
+    [ -n "${CONF[owner]}" ] || die "owner must not be empty"
+    [ -n "${CONF[group]}" ] || die "group must not be empty"
+    [[ "${CONF[cert_mode]}" =~ ^[0-7]{3,4}$ ]] || die "invalid cert_mode: ${CONF[cert_mode]}"
+    [[ "${CONF[key_mode]}" =~ ^[0-7]{3,4}$ ]] || die "invalid key_mode: ${CONF[key_mode]}"
+}
+
+install_service() {
+    local cert_src="${STAGING}/cert.pem" key_src="${STAGING}/key.pem" chain_src="${STAGING}/ca-chain.pem"
+    local backup_cert="" backup_key="" cert_changed=0 key_changed=0
+
+    [ -f "$cert_src" ] && [ -f "$key_src" ] && [ -f "$chain_src" ] \
+        || die "missing staged cert.pem, key.pem, or ca-chain.pem"
+    [ -f "$ANCHOR" ] || die "host root CA anchor is not installed: $ANCHOR (enroll the host first)"
+    parse_install_conf
+
+    validate_cert_key_chain "$cert_src" "$key_src" "$chain_src" "$ANCHOR"
+    validate_expected_sans "$cert_src" "${CONF[expected_dns]}" "${CONF[expected_ips]}"
+
+    backup_cert="$(backup_file "${CONF[cert_dest]}")"
+    backup_key="$(backup_file "${CONF[key_dest]}")"
+
+    replace_file "$cert_src" "${CONF[cert_dest]}" "${CONF[cert_mode]}" "${CONF[owner]}" "${CONF[group]}"
+    cert_changed="$LAST_CHANGED"
+    apply_selinux_label "${CONF[cert_dest]}" "${CONF[selinux_cert_type]}"
+
+    replace_file "$key_src" "${CONF[key_dest]}" "${CONF[key_mode]}" "${CONF[owner]}" "${CONF[group]}"
+    key_changed="$LAST_CHANGED"
+    apply_selinux_label "${CONF[key_dest]}" "${CONF[selinux_key_type]}"
+
+    if { [ "$cert_changed" = 1 ] || [ "$key_changed" = 1 ]; } && [ -n "${CONF[reload_command]}" ]; then
+        if ! run_reload_command "${CONF[reload_command]}"; then
+            restore_file "${CONF[cert_dest]}" "$backup_cert"
+            restore_file "${CONF[key_dest]}" "$backup_key"
+            apply_selinux_label "${CONF[cert_dest]}" "${CONF[selinux_cert_type]}"
+            apply_selinux_label "${CONF[key_dest]}" "${CONF[selinux_key_type]}"
+            die "reload command failed; restored previous certificate"
+        fi
+    fi
+
+    if [ -n "$backup_cert" ]; then
+        rm -f -- "$backup_cert"
+    fi
+    if [ -n "$backup_key" ]; then
+        rm -f -- "$backup_key"
+    fi
+}
+
+main() {
+    require_root
+    [ -d "$STAGING" ] || die "missing staging directory: $STAGING"
+    case "$INSTANCE" in
+        host) install_host ;;
+        *) install_service ;;
+    esac
+}
+
+main

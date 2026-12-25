@@ -1,0 +1,17 @@
+#!/bin/sh
+# ExecCondition helper for openbao-agent@<instance>.service.
+# Exit 1 skips the unit cleanly when the instance has not been enrolled.
+set -eu
+
+instance="${1:?instance required}"
+case "$instance" in
+    *[!A-Za-z0-9_.-]*|'') exit 1 ;;
+esac
+
+config="/etc/openbao-agent/${instance}/agent.hcl"
+state="/var/lib/openbao/${instance}"
+
+[ -r "$config" ] || exit 1
+[ -r "${state}/role-id" ] || exit 1
+[ -r "${state}/secret-id" ] || exit 1
+exit 0

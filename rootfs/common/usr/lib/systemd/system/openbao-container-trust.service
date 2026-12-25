@@ -1,0 +1,16 @@
+[Unit]
+Description=Publish host CA trust bundle for containers
+After=local-fs.target etc-overlay-sync.service
+ConditionPathExists=/etc/pki/ca-trust/extracted
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/openbao/sync-container-trust
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+
+[Install]
+WantedBy=multi-user.target

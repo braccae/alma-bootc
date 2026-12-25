@@ -1,0 +1,6 @@
+#!/bin/sh
+# Refresh the OpenBao host identity when NetworkManager changes addresses.
+set -eu
+
+command -v systemctl >/dev/null 2>&1 || exit 0
+systemctl --no-block try-restart openbao-host-identity.service || true

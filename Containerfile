@@ -93,6 +93,11 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-cloudflare-warp false && \
     just -f /tmp/build.justfile cleanup-dnf
 
+# --- OpenBao agent (EPEL; packaged server unit masked) ----------------------
+RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    just -f /tmp/build.justfile install-openbao && \
+    just -f /tmp/build.justfile cleanup-dnf
+
 # --- Upstream CLI installers (uv, rclone, Hermes Agent CLI) -----------------
 # HERMES_HOME is baked into the image env so the sealed dependency environment
 # resolves for a bare `podman run ... hermes`, not just a login shell.
@@ -127,7 +132,10 @@ COPY rootfs/common/ /
 # --- Final configuration, factory /etc snapshot, and bootc lint -------------
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     chmod +x /usr/sbin/setup-podman-user && \
-    systemctl enable tailscaled podman.socket etc-overlay-sync.service && \
+    systemctl enable tailscaled podman.socket etc-overlay-sync.service \
+        openbao-container-trust.service openbao-container-trust.path \
+        openbao-host-identity.service openbao-agent@host.service \
+        openbao-cert-install@host.service openbao-cert-install@host.path && \
     just -f /tmp/build.justfile snapshot-factory-etc && \
     bootc container lint
 

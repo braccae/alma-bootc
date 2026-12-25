@@ -521,6 +521,30 @@ install-hermes:
 
     echo "==> Hermes Agent CLI installed and published at /usr/local/bin/hermes"
 
+# Install OpenBao from EPEL for the on-host agent and mask the packaged server
+[group('alma-base')]
+install-openbao:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dnf install -y openbao ca-certificates
+    # The base image is a PKI client, not an OpenBao server. Mask the packaged
+    # server unit so it can never be started accidentally.
+    systemctl disable openbao.service 2>/dev/null || true
+    systemctl mask openbao.service
+    # The openbao RPM owns /var/lib/openbao as 0700 openbao:openbao for the
+    # server. Agents need to traverse to per-instance state directories while
+    # keeping each instance's staging area private.
+    chown root:root /var/lib/openbao
+    chmod 0711 /var/lib/openbao
+    # Seed a container-labelled copy of the public CA trust tree. The boot
+    # sync service refreshes it whenever update-ca-trust changes host trust.
+    install -d -m 0755 /var/lib/openbao/container-trust
+    cp -a /etc/pki/ca-trust/extracted/. /var/lib/openbao/container-trust/
+    chmod -R a+rX /var/lib/openbao/container-trust
+    if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+        chcon -R -t container_file_t /var/lib/openbao/container-trust
+    fi
+
 # Install Cloudflare WARP client (skipping weak GUI deps) and configure warp-svc enablement
 [group('alma-base')]
 install-cloudflare-warp enable="false":

@@ -1,0 +1,21 @@
+#!/bin/sh
+# ExecCondition helper for openbao-cert-install@<instance>.service.
+# Exit 1 skips the unit when there is nothing staged to install.
+set -eu
+
+instance="${1:?instance required}"
+case "$instance" in
+    *[!A-Za-z0-9_.-]*|'') exit 1 ;;
+esac
+
+staging="/var/lib/openbao/${instance}/staging"
+
+if [ "$instance" = "host" ]; then
+    # The host can have only root-ca.pem staged (before the leaf is issued).
+    [ -f "${staging}/root-ca.pem" ] && exit 0
+    [ -f "${staging}/cert.pem" ] || [ -f "${staging}/key.pem" ] || [ -f "${staging}/ca-chain.pem" ] || exit 1
+    exit 0
+fi
+
+[ -f "${staging}/cert.pem" ] && [ -f "${staging}/key.pem" ] && [ -f "${staging}/ca-chain.pem" ] || exit 1
+exit 0

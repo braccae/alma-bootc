@@ -67,6 +67,7 @@ rootfs/
   - SSH configuration: enforces Ed25519 authentication, disables root password logins, sets up persistent host keys (`/etc/ssh/sshd_config.d/90-persistent-hostkeys.conf`).
   - Container engine defaults: configures nested container execution (`containers.conf.d/20-nested.conf`) and storage (`storage.conf.d/20-host-containers.conf`).
   - Core services: automates bootc auto-updates (`bootc-fetch-apply-updates.timer`), overlay synchronizations (`etc-overlay-sync.service`), and user provisioning (`/usr/sbin/setup-podman-user`).
+  - PKI: installs the opt-in OpenBao host/service agent units, privileged certificate installer, host identity helper, container CA-trust mount, and enrollment/status/unenroll commands (see [openbao-agent.md](openbao-agent.md)).
   - **Developer Assets (`dx`)**: Most developer tooling configurations live in `rootfs/common/`; the Nix package manager is the exception and now lives in the dx-only `rootfs/dx/` overlay (see below).
   - **System-wide tooling**: installs the base justfile at `/justfile` (`rootfs/common/justfile`), providing the `default`, `be USER` and `setup-nix` recipes to every user from any directory (see [docs/system-justfile.md](system-justfile.md)).
 

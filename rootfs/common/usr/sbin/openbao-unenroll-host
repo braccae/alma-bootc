@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Remove this host's OpenBao enrollment, host certificate, and root CA trust.
+# Per-service certificates are intentionally left alone; re-enroll the host if
+# services still need to verify the homelab CA.
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "openbao-unenroll-host: must be run as root" >&2
+    exit 1
+fi
+
+STATE_ROOT="${OPENBAO_STATE_ROOT:-/var/lib/openbao}"
+CONFIG_ROOT="${OPENBAO_CONFIG_ROOT:-/etc/openbao-agent}"
+ANCHOR="${OPENBAO_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem}"
+HOST_CERT="${OPENBAO_HOST_CERT:-/etc/pki/tls/certs/host.crt}"
+HOST_KEY="${OPENBAO_HOST_KEY:-/etc/pki/tls/private/host.key}"
+HOST_IDENTITY="${OPENBAO_IDENTITY_FILE:-/run/openbao-agent/host/identity.json}"
+UPDATE_CA_TRUST="${OPENBAO_UPDATE_CA_TRUST_BIN:-update-ca-trust}"
+
+echo "WARNING: Removing the homelab root CA will make every service using" >&2
+echo "certificates from that CA fail verification on this host." >&2
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop openbao-cert-install@host.path openbao-agent@host.service openbao-cert-install@host.service >/dev/null 2>&1 || true
+fi
+
+rm -rf -- "${STATE_ROOT}/host"
+rm -rf -- "${CONFIG_ROOT}/host"
+rm -f -- "$HOST_CERT" "$HOST_KEY" "$HOST_IDENTITY"
+rm -f -- "$ANCHOR"
+
+"$UPDATE_CA_TRUST" extract
+if [ -z "${OPENBAO_SKIP_CONTAINER_SYNC:-}" ] && [ -x /usr/libexec/openbao/sync-container-trust ]; then
+    /usr/libexec/openbao/sync-container-trust
+fi
+
+echo "Removed host enrollment, host certificate, and root CA anchor."
+echo "Per-service certificate instances were not removed."
