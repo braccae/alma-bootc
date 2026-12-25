@@ -12,6 +12,15 @@ on:
     paths:
       - "workstation-alma.Containerfile"
       - "rootfs/workstation-alma/**"
+      - "build/acpi/**"
+      - "build/justfile"
+      - ".github/workflows/container-workstation-alma.yml"
+      - ".github/workflows/_reusable-container-build.yml"
+  pull_request:
+    paths:
+      - "workstation-alma.Containerfile"
+      - "rootfs/workstation-alma/**"
+      - "build/acpi/**"
       - "build/justfile"
       - ".github/workflows/container-workstation-alma.yml"
       - ".github/workflows/_reusable-container-build.yml"
