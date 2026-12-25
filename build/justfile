@@ -217,7 +217,7 @@ install-selinux-module src_dir name *relabel_paths:
 
 # Rebuild initramfs for the active kernel using dracut
 [group('helpers')]
-rebuild-initramfs:
+rebuild-initramfs outfile="":
     #!/usr/bin/env bash
     set -euo pipefail
 
@@ -234,7 +234,12 @@ rebuild-initramfs:
     trap cleanup EXIT
 
     KVER="$(just -f "{{justfile()}}" get-active-kernel)"
-    dracut -f --kver "$KVER"
+    OUT_FILE="{{outfile}}"
+    if [ -n "$OUT_FILE" ]; then
+        dracut -f --kver "$KVER" "$OUT_FILE"
+    else
+        dracut -f --kver "$KVER"
+    fi
 
 # ==============================================================================
 # 2. Repository Setup
@@ -950,6 +955,82 @@ install-elrepo-game-controllers:
     dnf install -y --setopt=tsflags=noscripts kmod-game-controllers
     find /lib/modules/*/extra/game-controllers -name '*.ko' | \
         /usr/sbin/weak-modules --add-modules --no-initramfs
+
+# Compile and embed the x86_64-only ThinkPad E14 Gen 6 G2Touch ACPI SSDT override
+[group('workstation-alma')]
+install-workstation-acpi-touchscreen src_dir="/tmp/acpi-touchscreen" target_arch="":
+    #!/usr/bin/env bash
+    # Scope: workstation-alma x86_64/amd64 only. Other architectures skip the
+    # table, dracut drop-in, compiler install, and initramfs rebuild entirely.
+    set -euo pipefail
+    SRC_DIR="{{src_dir}}"
+    TARGET_ARCH="{{target_arch}}"
+
+    if [ -z "$TARGET_ARCH" ]; then
+        case "$(uname -m)" in
+            x86_64|amd64) TARGET_ARCH="amd64" ;;
+            *) TARGET_ARCH="$(uname -m)" ;;
+        esac
+    fi
+
+    case "$TARGET_ARCH" in
+        amd64|x86_64) ;;
+        *)
+            echo "Skipping ThinkPad E14 Gen 6 G2Touch ACPI SSDT for architecture ${TARGET_ARCH}."
+            exit 0
+            ;;
+    esac
+
+    [ -f "${SRC_DIR}/SSDT-TOUCH.dsl" ] || {
+        echo "ERROR: missing ${SRC_DIR}/SSDT-TOUCH.dsl" >&2
+        exit 1
+    }
+    [ -f "${SRC_DIR}/50-acpi-touchscreen.conf" ] || {
+        echo "ERROR: missing ${SRC_DIR}/50-acpi-touchscreen.conf" >&2
+        exit 1
+    }
+
+    KVER="$(just -f "{{justfile()}}" get-active-kernel)"
+    KERNEL_CONFIG="/lib/modules/${KVER}/config"
+    [ -f "$KERNEL_CONFIG" ] || KERNEL_CONFIG="/boot/config-${KVER}"
+    if [ ! -f "$KERNEL_CONFIG" ]; then
+        echo "ERROR: kernel config for ${KVER} not found; cannot verify ACPI table upgrade support" >&2
+        exit 1
+    fi
+    if ! grep -q '^CONFIG_ACPI_TABLE_UPGRADE=y$' "$KERNEL_CONFIG"; then
+        echo "ERROR: ${KVER} lacks CONFIG_ACPI_TABLE_UPGRADE=y; ACPI initrd override would be ignored" >&2
+        exit 1
+    fi
+    echo "Kernel ACPI/lockdown config for ${KVER}:"
+    grep -E '^CONFIG_(ACPI_TABLE_UPGRADE|LOCK_DOWN_IN_EFI_SECURE_BOOT|LOCK_DOWN_KERNEL_FORCE_)' "$KERNEL_CONFIG" || true
+
+    # acpica-tools lives in CRB on AlmaLinux 10; the base bootc repo config has
+    # CRB enabled, but name it explicitly so the build fails clearly if it is
+    # not available.
+    dnf install -y --enablerepo=crb acpica-tools
+    install -d -m 0755 /usr/lib/dracut/acpi-tables /usr/lib/dracut/dracut.conf.d
+    install -m 0644 "${SRC_DIR}/50-acpi-touchscreen.conf" \
+        /usr/lib/dracut/dracut.conf.d/50-acpi-touchscreen.conf
+    iasl -ve -p /usr/lib/dracut/acpi-tables/SSDT-TOUCH "${SRC_DIR}/SSDT-TOUCH.dsl"
+    test -s /usr/lib/dracut/acpi-tables/SSDT-TOUCH.aml
+
+    # Do not ship the compiler in the desktop image.
+    dnf remove -y acpica-tools
+
+    # The dracut drop-in and table must exist before rebuilding the initramfs.
+    # Bootc keeps the kernel initramfs under /usr/lib/modules/<kver>/, so tell
+    # dracut to update that path directly instead of /boot/initramfs-*.img.
+    INITRAMFS="/usr/lib/modules/${KVER}/initramfs.img"
+    just -f "{{justfile()}}" rebuild-initramfs "$INITRAMFS"
+    [ -f "$INITRAMFS" ] || {
+        echo "ERROR: rebuilt initramfs not found at ${INITRAMFS}" >&2
+        exit 1
+    }
+    if ! cpio -it < "$INITRAMFS" 2>/dev/null | grep -Fxq 'kernel/firmware/acpi/SSDT-TOUCH.aml'; then
+        echo "ERROR: early initramfs cpio archive is missing kernel/firmware/acpi/SSDT-TOUCH.aml" >&2
+        exit 1
+    fi
+    echo "Verified kernel/firmware/acpi/SSDT-TOUCH.aml in ${INITRAMFS}"
 
 # Configure Alma workstation defaults: graphical target, desktop services, mDNS firewall rule, fingerprint auth
 [group('workstation-alma')]

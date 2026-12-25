@@ -153,3 +153,4 @@ Full contribution and style conventions are documented in [docs/conventions.md](
 - [docs/conventions.md](docs/conventions.md) - Workflow, branching, worktrees, and commit conventions.
 - [docs/backup.md](docs/backup.md) - Current Borgmatic setup and target migration to Restic + Databasus.
 - [docs/openbao-agent.md](docs/openbao-agent.md) - OpenBao agent, homelab PKI trust, per-service certificate instances, and container trust.
+- [docs/workstation-alma-touchscreen-ssdt.md](docs/workstation-alma-touchscreen-ssdt.md) - ThinkPad E14 Gen 6 G2Touch ACPI SSDT override for `workstation-alma` (x86_64 only).
