@@ -1,0 +1,14 @@
+[Unit]
+Description=Generate OpenBao host identity
+Documentation=https://openbao.org/docs/agent-and-proxy/agent/
+After=local-fs.target network.target NetworkManager.service
+Before=openbao-agent@host.service openbao-cert-install@host.service
+ConditionPathExists=/usr/libexec/openbao/host-identity
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/openbao/host-identity
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

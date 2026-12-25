@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Enroll this host with OpenBao using AppRole credentials supplied by an operator."""
+import argparse
+import grp
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+
+CONFIG_ROOT = os.environ.get("OPENBAO_CONFIG_ROOT", "/etc/openbao-agent")
+STATE_ROOT = os.environ.get("OPENBAO_STATE_ROOT", "/var/lib/openbao")
+IDENTITY_FILE = os.environ.get(
+    "OPENBAO_IDENTITY_FILE", "/run/openbao-agent/host/identity.json"
+)
+IDENTITY_HELPER = os.environ.get(
+    "OPENBAO_HOST_IDENTITY_BIN", "/usr/libexec/openbao/host-identity"
+)
+TEMPLATE = os.environ.get(
+    "OPENBAO_HOST_AGENT_TEMPLATE", "/usr/share/openbao-agent/host-agent.hcl.in"
+)
+HOST_USER = os.environ.get("OPENBAO_HOST_USER", "openbao-agent-host")
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def die(message: str) -> None:
+    print(f"openbao-enroll-host: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def run(command: list) -> None:
+    result = subprocess.run(command)
+    if result.returncode != 0:
+        die(f"command failed ({result.returncode}): {' '.join(command)}")
+
+
+def write_atomic(path: str, data: bytes, mode: int, uid: int, gid: int) -> None:
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".openbao-enroll.", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chown(tmp, uid, gid)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def read_nonempty(path: str, label: str) -> bytes:
+    if not os.path.isfile(path):
+        die(f"{label} file does not exist: {path}")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if not data.strip():
+        die(f"{label} file is empty: {path}")
+    return data
+
+
+def ensure_host_user() -> tuple:
+    try:
+        pw = pwd.getpwnam(HOST_USER)
+    except KeyError:
+        run(["systemd-sysusers"])
+        try:
+            pw = pwd.getpwnam(HOST_USER)
+        except KeyError:
+            die(f"service user {HOST_USER} does not exist and systemd-sysusers did not create it")
+    try:
+        group = grp.getgrnam(HOST_USER)
+    except KeyError:
+        die(f"service group {HOST_USER} does not exist")
+    return pw.pw_uid, group.gr_gid
+
+
+def ensure_host_identity() -> str:
+    run([IDENTITY_HELPER])
+    if not os.path.isfile(IDENTITY_FILE):
+        die(f"identity helper did not create {IDENTITY_FILE}")
+    try:
+        with open(IDENTITY_FILE, "r", encoding="utf-8") as fh:
+            identity = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"cannot read identity file {IDENTITY_FILE}: {exc}")
+    value = identity.get("short_name") or identity.get("fqdn", "").split(".")[0]
+    if not value:
+        die(f"cannot determine host short name from {IDENTITY_FILE}")
+    return str(value)
+
+
+def validate_name(value: str, label: str) -> str:
+    if not NAME_RE.match(value):
+        die(f"invalid {label}: {value}")
+    return value
+
+
+def hcl_string(value: str) -> str:
+    return json.dumps(value)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Enroll this bootc host with OpenBao and enable the host agent."
+    )
+    parser.add_argument("--address", required=True, help="OpenBao URL, e.g. https://openbao.example:8200")
+    parser.add_argument("--role-id-file", required=True, help="File containing the AppRole role ID")
+    parser.add_argument("--secret-id-file", required=True, help="File containing the AppRole secret ID")
+    parser.add_argument("--bootstrap-ca", help="PEM file trusted to verify the OpenBao HTTPS endpoint")
+    parser.add_argument("--server-name", help="TLS SNI/server name for the OpenBao endpoint")
+    parser.add_argument("--pki-mount", default="pki-host", help="Host PKI mount (default: pki-host)")
+    parser.add_argument(
+        "--pki-role",
+        help="Host PKI role (default: host-<short hostname>)",
+    )
+    parser.add_argument("--kv-mount", default="kv", help="KV v2 mount (default: kv)")
+    parser.add_argument(
+        "--root-ca-path",
+        default="homelab/pki/root-ca",
+        help="Path under the KV mount (default: homelab/pki/root-ca)",
+    )
+    parser.add_argument(
+        "--root-ca-field",
+        default="certificate",
+        help="KV field holding the root PEM (default: certificate)",
+    )
+    parser.add_argument(
+        "--no-start",
+        action="store_true",
+        help="Write enrollment files only; do not enable or restart units",
+    )
+    args = parser.parse_args()
+
+    if os.geteuid() != 0:
+        die("must be run as root")
+    if not re.match(r"^https?://", args.address):
+        die("--address must start with http:// or https://")
+    if not os.path.isfile(TEMPLATE):
+        die(f"missing template: {TEMPLATE}")
+
+    pki_mount = validate_name(args.pki_mount, "PKI mount")
+    kv_mount = validate_name(args.kv_mount, "KV mount")
+    root_ca_field = validate_name(args.root_ca_field, "root CA field")
+    root_ca_path = "/".join(
+        part for part in args.root_ca_path.split("/") if part
+    )
+    if not root_ca_path:
+        die("--root-ca-path must not be empty")
+
+    short_name = ensure_host_identity()
+    pki_role = validate_name(
+        args.pki_role or f"host-{short_name}", "host PKI role"
+    )
+    pki_issue_path = f"{pki_mount}/issue/{pki_role}"
+    kv_root_path = f"{kv_mount}/data/{root_ca_path}"
+
+    role_id = read_nonempty(args.role_id_file, "role ID")
+    secret_id = read_nonempty(args.secret_id_file, "secret ID")
+    bootstrap = None
+    if args.bootstrap_ca:
+        if not os.path.isfile(args.bootstrap_ca):
+            die(f"bootstrap CA file does not exist: {args.bootstrap_ca}")
+        with open(args.bootstrap_ca, "rb") as fh:
+            bootstrap = fh.read()
+        if not bootstrap.strip():
+            die(f"bootstrap CA file is empty: {args.bootstrap_ca}")
+        check = subprocess.run(
+            ["openssl", "x509", "-in", args.bootstrap_ca, "-noout"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if check.returncode != 0:
+            die(f"bootstrap CA is not a valid PEM certificate: {args.bootstrap_ca}")
+
+    uid, gid = ensure_host_user()
+
+    state_root = STATE_ROOT
+    config_root = CONFIG_ROOT
+    state_dir = os.path.join(state_root, "host")
+    staging_dir = os.path.join(state_dir, "staging")
+    config_dir = os.path.join(config_root, "host")
+
+    os.makedirs(state_root, mode=0o711, exist_ok=True)
+    os.chown(state_root, 0, 0)
+    os.chmod(state_root, 0o711)
+    os.makedirs(state_dir, mode=0o750, exist_ok=True)
+    os.chown(state_dir, 0, gid)
+    os.chmod(state_dir, 0o750)
+    os.makedirs(staging_dir, mode=0o700, exist_ok=True)
+    os.chown(staging_dir, uid, gid)
+    os.chmod(staging_dir, 0o700)
+    os.makedirs(config_dir, mode=0o755, exist_ok=True)
+    os.chown(config_dir, 0, 0)
+    os.chmod(config_dir, 0o755)
+
+    write_atomic(os.path.join(state_dir, "role-id"), role_id.strip() + b"\n", 0o640, 0, gid)
+    write_atomic(os.path.join(state_dir, "secret-id"), secret_id.strip() + b"\n", 0o640, 0, gid)
+
+    bootstrap_path = os.path.join(config_dir, "bootstrap-ca.pem")
+    if bootstrap is not None:
+        write_atomic(bootstrap_path, bootstrap, 0o644, 0, 0)
+    elif os.path.exists(bootstrap_path):
+        os.unlink(bootstrap_path)
+
+    tls_lines = []
+    if bootstrap is not None:
+        tls_lines.append('  ca_cert = "/etc/openbao-agent/host/bootstrap-ca.pem"')
+    if args.server_name:
+        tls_lines.append(f"  tls_server_name = {hcl_string(args.server_name)}")
+    tls_block = "\n".join(tls_lines)
+
+    with open(TEMPLATE, "r", encoding="utf-8") as fh:
+        config = fh.read()
+    replacements = {
+        "@@ADDRESS@@": hcl_string(args.address),
+        "@@VAULT_TLS@@": tls_block,
+        "@@KV_ROOT_PATH@@": kv_root_path,
+        "@@ROOT_FIELD@@": root_ca_field,
+        "@@PKI_ISSUE_PATH@@": pki_issue_path,
+    }
+    for needle, value in replacements.items():
+        config = config.replace(needle, value)
+    if "@@" in config:
+        die("template contains unresolved placeholders")
+
+    write_atomic(
+        os.path.join(config_dir, "agent.hcl"),
+        config.encode("utf-8"),
+        0o640,
+        0,
+        gid,
+    )
+
+    print(f"Wrote host agent configuration for role {pki_role} ({pki_issue_path}).")
+    if not args.no_start:
+        run(["systemctl", "daemon-reload"])
+        run(
+            [
+                "systemctl",
+                "enable",
+                "openbao-host-identity.service",
+                "openbao-agent@host.service",
+                "openbao-cert-install@host.service",
+                "openbao-cert-install@host.path",
+            ]
+        )
+        run(["systemctl", "restart", "openbao-host-identity.service"])
+        run(["systemctl", "restart", "openbao-agent@host.service"])
+        run(["systemctl", "restart", "openbao-cert-install@host.path"])
+        print("Host agent enabled and started. Check with: openbao-agent-status host")
+
+
+if __name__ == "__main__":
+    main()

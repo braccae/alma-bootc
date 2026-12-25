@@ -1,0 +1,13 @@
+[Unit]
+Description=Watch staged OpenBao certificates (%i)
+Documentation=https://openbao.org/docs/agent-and-proxy/agent/
+
+[Path]
+PathChanged=/var/lib/openbao/%i/staging/bundle.pem
+PathChanged=/var/lib/openbao/%i/staging/root-ca.pem
+PathExists=/var/lib/openbao/%i/staging/bundle.pem
+PathExists=/var/lib/openbao/%i/staging/root-ca.pem
+Unit=openbao-cert-install@%i.service
+
+[Install]
+WantedBy=multi-user.target

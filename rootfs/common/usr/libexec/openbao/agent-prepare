@@ -1,0 +1,47 @@
+#!/bin/sh
+# Root ExecStartPre for openbao-agent@<instance>.service.
+# Prepares the state directory and staging area without letting systemd
+# recursively chown the root-owned AppRole credential files.
+set -eu
+
+instance="${1:?instance required}"
+case "$instance" in
+    *[!A-Za-z0-9_.-]*|'') exit 1 ;;
+esac
+
+user="openbao-agent-${instance}"
+state="/var/lib/openbao/${instance}"
+staging="${state}/staging"
+config_dir="/etc/openbao-agent/${instance}"
+config="${config_dir}/agent.hcl"
+
+id "$user" >/dev/null 2>&1 || {
+    echo "openbao-agent-prepare: service user does not exist: $user" >&2
+    exit 1
+}
+
+mkdir -p "$staging"
+chown root:"$user" "$state"
+chmod 0750 "$state"
+chown -R "$user":"$user" "$staging"
+chmod 0700 "$staging"
+
+for file in role-id secret-id; do
+    path="${state}/${file}"
+    if [ -f "$path" ]; then
+        chown root:"$user" "$path"
+        chmod 0640 "$path"
+    fi
+done
+
+# Normalize agent-readable config files in case the enrollment tool wrote
+# them root-only. The directory remains root-owned and the agent cannot write
+# these files; group read is enough.
+if [ -f "$config" ]; then
+    chown root:"$user" "$config"
+    chmod 0640 "$config"
+fi
+if [ -f "${config_dir}/bootstrap-ca.pem" ]; then
+    chown root:"$user" "${config_dir}/bootstrap-ca.pem"
+    chmod 0640 "${config_dir}/bootstrap-ca.pem"
+fi

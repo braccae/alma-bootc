@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Generate /run/openbao-agent/host/identity.json for the host agent template."""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+
+OUTPUT = os.environ.get("OPENBAO_IDENTITY_FILE", "/run/openbao-agent/host/identity.json")
+OVERRIDE = "/etc/openbao-agent/host/identity.override.json"
+
+EXCLUDED_IFACE_PREFIXES = (
+    "lo",
+    "veth",
+    "docker",
+    "podman",
+    "cni",
+    "flannel",
+    "cali",
+    "virbr",
+    "vnet",
+    "br-",
+    "kube",
+)
+
+
+def get_fqdn() -> str:
+    fqdn = ""
+    try:
+        fqdn = socket.getfqdn().strip()
+    except OSError:
+        pass
+    if not fqdn or "." not in fqdn:
+        try:
+            candidate = subprocess.check_output(
+                ["hostname", "-f"], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            if candidate:
+                fqdn = candidate
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    if not fqdn:
+        fqdn = socket.gethostname().split(".")[0] or "localhost"
+    return fqdn
+
+
+def get_ips() -> list:
+    try:
+        output = subprocess.check_output(
+            ["ip", "-j", "addr", "show", "up"], text=True, stderr=subprocess.DEVNULL
+        )
+        links = json.loads(output)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return []
+
+    ips = []
+    for link in links:
+        ifname = link.get("ifname", "")
+        if any(ifname.startswith(prefix) for prefix in EXCLUDED_IFACE_PREFIXES):
+            continue
+        for info in link.get("addr_info", []):
+            if info.get("scope") != "global":
+                continue
+            family = info.get("family")
+            local = info.get("local")
+            if not local or local in ips:
+                continue
+            if family == "inet" and local.startswith("127."):
+                continue
+            if family == "inet6" and local == "::1":
+                continue
+            ips.append(local)
+    return sorted(ips, key=lambda value: (":" in value, value))
+
+
+def normalize_dns(values) -> list:
+    result = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        name = value.strip().rstrip(".")
+        if name and name.lower() not in {item.lower() for item in result}:
+            result.append(name)
+    return result
+
+
+def normalize_ips(values) -> list:
+    result = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        address = value.strip()
+        if address and address not in result:
+            result.append(address)
+    return result
+
+
+def build_identity() -> dict:
+    fqdn = get_fqdn()
+    short_name = fqdn.split(".")[0] or socket.gethostname()
+    identity = {
+        "fqdn": fqdn,
+        "short_name": short_name,
+        "dns_names": normalize_dns([fqdn, short_name]),
+        "ips": normalize_ips(get_ips()),
+    }
+
+    if os.path.isfile(OVERRIDE):
+        try:
+            with open(OVERRIDE, "r", encoding="utf-8") as fh:
+                override = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"openbao-host-identity: cannot read {OVERRIDE}: {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        if not isinstance(override, dict):
+            print(f"openbao-host-identity: {OVERRIDE} must contain a JSON object", file=sys.stderr)
+            raise SystemExit(1)
+        if "fqdn" in override:
+            if not isinstance(override["fqdn"], str) or not override["fqdn"].strip():
+                raise SystemExit("identity override fqdn must be a non-empty string")
+            identity["fqdn"] = override["fqdn"].strip().rstrip(".")
+        if "short_name" in override:
+            if not isinstance(override["short_name"], str) or not override["short_name"].strip():
+                raise SystemExit("identity override short_name must be a non-empty string")
+            identity["short_name"] = override["short_name"].strip()
+        if "dns_names" in override:
+            if not isinstance(override["dns_names"], list):
+                raise SystemExit("identity override dns_names must be a list")
+            identity["dns_names"] = normalize_dns(override["dns_names"])
+        elif "fqdn" in override or "short_name" in override:
+            identity["dns_names"] = normalize_dns(
+                [identity["fqdn"], identity["short_name"]]
+            )
+        if "ips" in override:
+            if not isinstance(override["ips"], list):
+                raise SystemExit("identity override ips must be a list")
+            identity["ips"] = normalize_ips(override["ips"])
+        if not identity["dns_names"]:
+            raise SystemExit("identity override produced no dns_names")
+    return identity
+
+
+def write_atomic(path: str, content: str) -> None:
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o755, exist_ok=True)
+    os.chmod(directory, 0o755)
+
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            if fh.read() == content:
+                os.chmod(path, 0o644)
+                return
+    except OSError:
+        pass
+
+    fd, tmp = tempfile.mkstemp(prefix=".identity.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def main() -> None:
+    identity = build_identity()
+    content = json.dumps(identity, indent=2, sort_keys=True) + "\n"
+    write_atomic(OUTPUT, content)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,23 @@
+[Unit]
+Description=Install OpenBao certificates (%i)
+Documentation=https://openbao.org/docs/agent-and-proxy/agent/
+Wants=openbao-host-identity.service
+After=local-fs.target etc-overlay-sync.service openbao-host-identity.service
+ConditionPathExists=/etc/openbao-agent/%i/agent.hcl
+ConditionPathExists=/var/lib/openbao/%i/staging
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecCondition=+/usr/libexec/openbao/check-staged %i
+ExecStart=/usr/libexec/openbao/install-cert %i
+TimeoutStartSec=180s
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes

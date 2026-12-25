@@ -1,0 +1,39 @@
+#!/bin/sh
+# Publish the host's generated CA trust tree with a container-readable SELinux
+# label so containers do not need to relabel /etc/pki on the host.
+set -eu
+
+SRC="${OPENBAO_CA_TRUST_SOURCE:-/etc/pki/ca-trust/extracted}"
+DST="${OPENBAO_CONTAINER_TRUST_DEST:-/var/lib/openbao/container-trust}"
+
+[ -d "$SRC" ] || exit 0
+
+mkdir -p "$(dirname "$DST")"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"${DST}.lock"
+    flock 9
+fi
+TMP="${DST}.tmp.$$"
+OLD="${DST}.old.$$"
+rm -rf "$TMP" "$OLD"
+
+cp -a "$SRC" "$TMP"
+chmod 0755 "$TMP"
+chmod -R a+rX "$TMP"
+
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null || true)" != "Disabled" ]; then
+    if ! chcon -R -t container_file_t "$TMP" >/dev/null 2>&1; then
+        echo "openbao-sync-container-trust: failed to label $TMP as container_file_t" >&2
+        rm -rf "$TMP"
+        exit 1
+    fi
+fi
+
+if [ -d "$DST" ]; then
+    mv "$DST" "$OLD"
+fi
+mv "$TMP" "$DST"
+if [ -d "$OLD" ]; then
+    chmod -R u+w "$OLD" 2>/dev/null || true
+    rm -rf "$OLD"
+fi

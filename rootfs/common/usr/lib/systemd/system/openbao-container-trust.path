@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch host CA trust bundle changes
+Documentation=https://openbao.org/docs/agent-and-proxy/agent/
+
+[Path]
+PathChanged=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+PathExists=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+Unit=openbao-container-trust.service
+
+[Install]
+WantedBy=multi-user.target
