@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: "k3s"
+      source_image:
+        description: "Optional full source container image ref override (defaults to ghcr.io/braccae/<image_name>:<tag>)"
+        required: false
+        type: string
+        default: ""
   ## For testing
   push:
     branches: [main]
@@ -67,11 +72,20 @@ jobs:
 
       - name: Build qcow2 image
         id: build-image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+          SOURCE_IMAGE_INPUT: ${{ inputs.source_image }}
         run: |
-          IMAGE_REF="${{ env.REGISTRY }}/braccae/${{ env.IMAGE_NAME }}:${{ env.TAG }}"
+          TARGET_REF="${{ env.REGISTRY }}/braccae/${{ env.IMAGE_NAME }}:${{ env.TAG }}"
+          IMAGE_REF="${SOURCE_IMAGE_INPUT:-$TARGET_REF}"
           OUTPUT_PATH="output/${{ env.IMAGE_NAME }}/${{ env.TAG }}/qcow2/disk.qcow2"
+          if [[ -n "$GHCR_TOKEN" ]]; then
+            printf '%s\n' "$GHCR_TOKEN" | sudo podman login "${{ env.REGISTRY }}" -u "$GHCR_ACTOR" --password-stdin
+          fi
           sudo ./dev-tools/scripts/install/build-qcow2-lvm.sh \
             --image "$IMAGE_REF" \
+            --target-imgref "$TARGET_REF" \
             --output "$OUTPUT_PATH"
 
       - name: Push via Rclone

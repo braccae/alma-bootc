@@ -1,10 +1,13 @@
 FROM ghcr.io/braccae/alma:latest
 LABEL containers.bootc 1
 
+ARG PNPM_VERSION=12.31.0
+
 # --- Nix package & persistent /var/lib/nix store seed -----------------------
 # Nix ships only in the dx image (EPEL repository is inherited from base).
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-nix && \
+    just -f /tmp/build.justfile install-pnpm "${PNPM_VERSION}" && \
     just -f /tmp/build.justfile cleanup-dnf
 
 # --- Nix SELinux policy -----------------------------------------------------
