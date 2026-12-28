@@ -74,7 +74,7 @@ build-disk-image image='alma' image_tag='latest':
         ghcr.io/braccae/{{image}}:{{image_tag}}
     sudo chown -fR ${SUDO_UID:-${CALLING_UID:-$(id -u)}}:${SUDO_GID:-${CALLING_GID:-$(id -g)}} ./output
 
-# Builds a qcow2 disk image with LVM2 layout using bootc install to-existing-root.
+# Builds a qcow2 disk image with LVM2 layout using bootc install to-filesystem.
 # Usage: just build-disk-image-lvm [image=alma] [image_tag=dx] [extra_args...]
 build-disk-image-lvm image='alma' image_tag='dx' *ARGS:
     #!/bin/bash

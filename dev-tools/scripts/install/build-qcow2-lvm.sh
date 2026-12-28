@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Build a bootable UEFI qcow2 disk image with an LVM2 layout using
-# `bootc install to-existing-root`.
+# `bootc install to-filesystem`.
 #
 # Partition & LVM layout:
 #   GPT p1: 512M EFI System Partition (/boot/efi, FAT32)
@@ -33,7 +33,7 @@ usage() {
 Usage: $(basename "$0") [OPTIONS]
 
 Build a UEFI bootable qcow2 disk image with an LVM2 layout (separate lv_root and
-lv_var) using 'bootc install to-existing-root'. Must be run as root (sudo).
+lv_var) using 'bootc install to-filesystem'. Must be run as root (sudo).
 
 Options:
   --image REF          Container image reference (env: IMAGE_REF)
@@ -187,21 +187,22 @@ OUTPUT_PATH="${OUTPUT_DIR}/$(basename "$OUTPUT_PATH")"
 WORK_BASE="${TMPDIR:-${OUTPUT_DIR}}"
 WORK_DIR="$(mktemp -d "${WORK_BASE}/build-qcow2-lvm.XXXXXX")"
 TARGET_ROOT="${WORK_DIR}/target"
+TARGET_VAR="${WORK_DIR}/target-var"
 RAW_IMG="${WORK_DIR}/disk.raw"
 LOOP_DEV=""
 VG_CREATED=0
 
 teardown_storage() {
     set +e
+    if [[ -n "${TARGET_VAR:-}" ]] && mountpoint -q "${TARGET_VAR}" 2>/dev/null; then
+        umount "${TARGET_VAR}"
+    fi
     if [[ -n "${TARGET_ROOT:-}" ]]; then
         if mountpoint -q "${TARGET_ROOT}/boot/efi" 2>/dev/null; then
             umount "${TARGET_ROOT}/boot/efi"
         fi
         if mountpoint -q "${TARGET_ROOT}/boot" 2>/dev/null; then
             umount "${TARGET_ROOT}/boot"
-        fi
-        if mountpoint -q "${TARGET_ROOT}/var" 2>/dev/null; then
-            umount "${TARGET_ROOT}/var"
         fi
         if mountpoint -q "${TARGET_ROOT}" 2>/dev/null; then
             umount -R "${TARGET_ROOT}"
@@ -319,11 +320,10 @@ echo "  var  UUID: ${VAR_UUID}"
 echo "--- Mounting target filesystems under ${TARGET_ROOT} ---"
 mkdir -p "$TARGET_ROOT"
 mount "$LV_ROOT_DEV" "$TARGET_ROOT"
-mkdir -p "${TARGET_ROOT}/boot" "${TARGET_ROOT}/var"
+mkdir -p "${TARGET_ROOT}/boot"
 mount "$BOOT_PART" "${TARGET_ROOT}/boot"
 mkdir -p "${TARGET_ROOT}/boot/efi"
 mount "$EFI_PART" "${TARGET_ROOT}/boot/efi"
-mount "$LV_VAR_DEV" "${TARGET_ROOT}/var"
 
 # Prepare optional SSH authorized_keys mount for bootc install
 SSH_MOUNTS=()
@@ -345,11 +345,20 @@ KARG_ARGS=(
     --karg "rd.lvm.lv=${VG_NAME}/lv_root"
     --karg "rd.lvm.lv=${VG_NAME}/lv_var"
 )
+if [[ "$(uname -m)" == "x86_64" ]]; then
+    KARG_ARGS+=(--karg "console=tty0" --karg "console=ttyS0,115200n8")
+elif [[ "$(uname -m)" == "aarch64" ]]; then
+    KARG_ARGS+=(--karg "console=tty0" --karg "console=ttyAMA0,115200n8")
+fi
 for karg in "${EXTRA_KARGS[@]}"; do
     KARG_ARGS+=(--karg "$karg")
 done
 
-echo "--- Running bootc install to-existing-root ---"
+echo "--- Running bootc install to-filesystem ---"
+# Use `bootc install to-filesystem` (NOT `to-existing-root`) so bootc
+# generates BLS root=/boot= arguments from the target filesystems rather than
+# inheriting the build host's /proc/cmdline (which leaks host root=PARTUUID=...
+# and ext4 rootflags= onto the XFS LVM target).
 podman run \
     --rm \
     --privileged \
@@ -361,13 +370,46 @@ podman run \
     "${SSH_MOUNTS[@]}" \
     --entrypoint "" \
     "$IMAGE_REF" \
-    bootc install to-existing-root \
+    bootc install to-filesystem \
+        --root-mount-spec "UUID=${ROOT_UUID}" \
+        --boot-mount-spec "UUID=${BOOT_UUID}" \
         --generic-image \
         --target-imgref "$IMAGE_REF" \
         --skip-fetch-check \
+        --skip-finalize \
         "${KARG_ARGS[@]}" \
         "${SSH_BOOTC_ARGS[@]}" \
         /target
+
+echo "--- Verifying generated BLS entries ---"
+shopt -s nullglob
+BLS_ENTRIES=("${TARGET_ROOT}"/boot/loader/entries/*.conf)
+shopt -u nullglob
+if [[ ${#BLS_ENTRIES[@]} -eq 0 ]]; then
+    echo "Error: No BLS entries found under ${TARGET_ROOT}/boot/loader/entries/" >&2
+    exit 1
+fi
+for bls in "${BLS_ENTRIES[@]}"; do
+    echo "BLS entry: ${bls}"
+    cat "$bls"
+    bls_opts="$(awk '/^options[[:space:]]+/ { sub(/^options[[:space:]]+/, ""); print }' "$bls")"
+    if [[ "$bls_opts" != *"root=UUID=${ROOT_UUID}"* ]]; then
+        echo "Error: BLS entry ${bls} missing expected root=UUID=${ROOT_UUID}" >&2
+        exit 1
+    fi
+    if [[ "$bls_opts" == *"root=PARTUUID="* ]]; then
+        echo "Error: BLS entry ${bls} contains leaked host root=PARTUUID=" >&2
+        exit 1
+    fi
+    if [[ "$bls_opts" == *"rootflags="* ]]; then
+        echo "Error: BLS entry ${bls} contains unexpected rootflags= (possible host karg leak)" >&2
+        exit 1
+    fi
+    if [[ "$bls_opts" != *"rd.lvm.lv=${VG_NAME}/lv_root"* ]]; then
+        echo "Error: BLS entry ${bls} missing rd.lvm.lv=${VG_NAME}/lv_root" >&2
+        exit 1
+    fi
+done
 
 echo "--- Ensuring /etc/fstab entries in deployed ostree root ---"
 DEPLOY_ETC="$(find "${TARGET_ROOT}/ostree/deploy" -maxdepth 4 -type d -path "*/deploy/*.0/etc" | head -n 1)"
@@ -393,26 +435,37 @@ ensure_fstab_entry "/var"      "UUID=${VAR_UUID} /var xfs defaults 0 0"
 echo "Resulting ${FSTAB_PATH}:"
 cat "$FSTAB_PATH"
 
-echo "--- Labeling separate /var LV for SELinux ---"
-# Ensure the freshly formatted /var mountpoint carries var_t (and sync any
-# files bootc seeded into the stateroot var directory) so SELinux enforcing
-# boots cleanly even when built on a non-SELinux host such as Ubuntu.
+echo "--- Seeding and labeling separate /var LV for SELinux ---"
+# Mount lv_var separately after bootc install, copy any files bootc seeded into
+# the stateroot var directory, and set security.selinux=var_t via setfattr so
+# SELinux enforcing boots cleanly even when built on a non-SELinux host (Ubuntu).
+mkdir -p "$TARGET_VAR"
+mount "$LV_VAR_DEV" "$TARGET_VAR"
 podman run \
     --rm \
     --privileged \
     --security-opt label=disable \
-    -v "${TARGET_ROOT}:/target" \
+    -v "${TARGET_ROOT}:/target:ro" \
+    -v "${TARGET_VAR}:/target-var" \
     --entrypoint "" \
     "$IMAGE_REF" \
     bash -euo pipefail -c '
         stateroot_var="$(find /target/ostree/deploy -maxdepth 2 -type d -name var | head -n 1)"
         if [[ -n "$stateroot_var" ]] && [[ -d "$stateroot_var" ]] && [[ -n "$(ls -A "$stateroot_var")" ]]; then
-            cp -aT "$stateroot_var" /target/var
+            cp -aT "$stateroot_var" /target-var
         fi
-        if command -v chcon >/dev/null 2>&1; then
-            chcon system_u:object_r:var_t:s0 /target/var || true
+        if command -v setfattr >/dev/null 2>&1; then
+            setfattr -n security.selinux -v system_u:object_r:var_t:s0 /target-var
+        elif command -v chcon >/dev/null 2>&1; then
+            chcon system_u:object_r:var_t:s0 /target-var || true
         fi
     '
+
+if command -v fstrim >/dev/null 2>&1; then
+    fstrim "$TARGET_ROOT" 2>/dev/null || true
+    fstrim "${TARGET_ROOT}/boot" 2>/dev/null || true
+    fstrim "$TARGET_VAR" 2>/dev/null || true
+fi
 
 echo "--- Unmounting and deactivating LVM before conversion ---"
 teardown_storage
