@@ -729,6 +729,11 @@ install-pnpm version="12.31.0":
         exit 1
     fi
 
+# Install DX-only developer tooling (GitHub CLI from EPEL)
+[group('alma-variants')]
+install-dx-tools:
+    dnf install -y gh
+
 # Install QEMU/KVM/libvirt virtualization stack, distrobox, and NFS/idmap utilities for HCI
 [group('alma-variants')]
 install-hci-virt:
