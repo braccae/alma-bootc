@@ -717,10 +717,13 @@ install-pnpm version="12.31.0":
     #!/usr/bin/env bash
     set -euo pipefail
     PNPM_VERSION="{{version}}"
-    npm install -g --prefix /usr/local --no-audit --no-fund "pnpm@${PNPM_VERSION}"
-    npm cache clean --force
-    rm -rf /root/.npm /var/roothome/.npm /tmp/npm-*
-    INSTALLED="$(/usr/local/bin/pnpm --version)"
+    # /root -> var/roothome is a dangling symlink during bootc container builds;
+    # point HOME and npm cache at a temp dir cleaned up on exit.
+    NPM_HOME="$(mktemp -d)"
+    trap 'rm -rf "$NPM_HOME"' EXIT
+    HOME="$NPM_HOME" npm_config_cache="$NPM_HOME/cache" \
+        npm install -g --prefix /usr/local --no-audit --no-fund "pnpm@${PNPM_VERSION}"
+    INSTALLED="$(HOME="$NPM_HOME" /usr/local/bin/pnpm --version)"
     if [ "${INSTALLED}" != "${PNPM_VERSION}" ]; then
         echo "ERROR: expected pnpm ${PNPM_VERSION}, got ${INSTALLED}" >&2
         exit 1
