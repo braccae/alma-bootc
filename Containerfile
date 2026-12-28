@@ -98,6 +98,10 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-openbao && \
     just -f /tmp/build.justfile cleanup-dnf
 
+# --- firewalld-dbus-rest API daemon (mTLS, OpenBao-issued certificates) -----
+RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
+    just -f /tmp/build.justfile install-firewalld-rest "${TARGETARCH}"
+
 # --- Upstream CLI installers (uv, rclone, Hermes Agent CLI) -----------------
 # HERMES_HOME is baked into the image env so the sealed dependency environment
 # resolves for a bare `podman run ... hermes`, not just a login shell.
@@ -131,11 +135,15 @@ COPY rootfs/common/ /
 
 # --- Final configuration, factory /etc snapshot, and bootc lint -------------
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
-    chmod +x /usr/sbin/setup-podman-user && \
-    systemctl enable tailscaled podman.socket etc-overlay-sync.service \
+    chmod +x /usr/sbin/setup-podman-user /usr/sbin/openbao-enroll-firewalld-rest && \
+    systemctl enable firewalld.service tailscaled podman.socket etc-overlay-sync.service \
         openbao-container-trust.service openbao-container-trust.path \
         openbao-host-identity.service openbao-agent@host.service \
-        openbao-cert-install@host.service openbao-cert-install@host.path && \
+        openbao-cert-install@host.service openbao-cert-install@host.path \
+        openbao-agent@firewalld-rest.service \
+        openbao-cert-install@firewalld-rest.service \
+        openbao-cert-install@firewalld-rest.path \
+        firewalld-dbus-rest.service && \
     just -f /tmp/build.justfile snapshot-factory-etc && \
     bootc container lint
 
