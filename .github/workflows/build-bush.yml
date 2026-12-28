@@ -72,9 +72,16 @@ jobs:
             --output "$OUTPUT_PATH"
 
       - name: Push via Rclone
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
         run: |
-          printf "%s\n" "${{ secrets.RCLONE }}" > /tmp/rclone.conf
-          rclone --config /tmp/rclone.conf copyto output/${{ env.IMAGE_NAME }}/${{ env.TAG }}/qcow2/disk.qcow2 b2:github-braccae/artifacts/${{ env.IMAGE_NAME }}-${{ env.TAG }}-$ARCH.qcow2
+          umask 077
+          printf "%s\n" "$RCLONE_CONFIG_CONTENT" > /tmp/rclone.conf
+          trap 'rm -f /tmp/rclone.conf' EXIT
+          TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+          rclone --config /tmp/rclone.conf copyto \
+            "output/${{ env.IMAGE_NAME }}/${{ env.TAG }}/qcow2/disk.qcow2" \
+            "ppc-iso-hashed:/${{ env.IMAGE_NAME }}/${{ env.TAG }}/${{ env.IMAGE_NAME }}-${{ env.TAG }}-${ARCH}-${TIMESTAMP}.qcow2"
 
       # - name: Install b2 via python
       #   run: |
