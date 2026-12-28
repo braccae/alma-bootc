@@ -80,6 +80,7 @@ jobs:
           trap 'rm -f /tmp/rclone.conf' EXIT
           TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
           rclone --config /tmp/rclone.conf copyto \
+            --webdav-nextcloud-chunk-size 50M \
             "output/${{ env.IMAGE_NAME }}/${{ env.TAG }}/qcow2/disk.qcow2" \
             "ppc-iso-hashed:/${{ env.IMAGE_NAME }}/${{ env.TAG }}/${{ env.IMAGE_NAME }}-${{ env.TAG }}-${ARCH}-${TIMESTAMP}.qcow2"
 
