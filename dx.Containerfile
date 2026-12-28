@@ -8,6 +8,7 @@ ARG PNPM_VERSION=12.31.0
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-nix && \
     just -f /tmp/build.justfile install-pnpm "${PNPM_VERSION}" && \
+    just -f /tmp/build.justfile install-dx-tools && \
     just -f /tmp/build.justfile cleanup-dnf
 
 # --- Nix SELinux policy -----------------------------------------------------
