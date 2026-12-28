@@ -190,4 +190,13 @@ PATH="${TEST_ROOT}/bin:${PATH}" "${UNENROLL}" >/dev/null
 [ ! -e "${OPENBAO_CONFIG_ROOT}/host" ]
 [ -e "${TEST_ROOT}/service/nginx.crt" ]
 
+# The watch unit must not use PathExists on persistent staging files: they
+# remain after installation and would retrigger the oneshot service forever.
+PATH_UNIT="${REPO_ROOT}/rootfs/common/usr/lib/systemd/system/openbao-cert-install@.path"
+if grep -q '^PathExists=' "${PATH_UNIT}"; then
+    echo "PathExists= in ${PATH_UNIT} causes a post-install retrigger loop" >&2
+    exit 1
+fi
+grep -q '^PathChanged=.*/staging/bundle\.pem$' "${PATH_UNIT}"
+
 echo "PASS: openbao certificate installer and unenroll tests"
