@@ -1,0 +1,418 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build a bootable UEFI qcow2 disk image with an LVM2 layout using
+# `bootc install to-existing-root`.
+#
+# Partition & LVM layout:
+#   GPT p1: 512M EFI System Partition (/boot/efi, FAT32)
+#   GPT p2: 1G   /boot (ext4)
+#   GPT p3: rest LVM2 PV -> VG (default: vg_alma)
+#             - lv_root (/,    XFS, default: 16G)
+#             - lv_var  (/var, XFS, default: 100%FREE)
+#   /etc remains inside / (standard bootc/ostree 3-way merge semantics).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+
+# Defaults (all overridable via environment variables or CLI flags)
+IMAGE_REF="${IMAGE_REF:-ghcr.io/braccae/alma:dx}"
+OUTPUT_PATH="${OUTPUT_PATH:-./output/qcow2/disk.qcow2}"
+DISK_SIZE="${DISK_SIZE:-36G}"
+ROOT_SIZE="${ROOT_SIZE:-16G}"
+VAR_SIZE="${VAR_SIZE:-100%FREE}"
+VG_NAME="${VG_NAME:-vg_alma}"
+CONFIG_TOML="${CONFIG_TOML:-${REPO_ROOT}/build/config-img.toml}"
+SSH_AUTHORIZED_KEY="${SSH_AUTHORIZED_KEY-__DEFAULT__}"
+SKIP_PULL="${SKIP_PULL:-0}"
+COMPRESS_QCOW2="${COMPRESS_QCOW2:-1}"
+EXTRA_KARGS=()
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+
+Build a UEFI bootable qcow2 disk image with an LVM2 layout (separate lv_root and
+lv_var) using 'bootc install to-existing-root'. Must be run as root (sudo).
+
+Options:
+  --image REF          Container image reference (env: IMAGE_REF)
+                       Default: ghcr.io/braccae/alma:dx
+  --output PATH        Output qcow2 file path (env: OUTPUT_PATH)
+                       Default: ./output/qcow2/disk.qcow2
+  --disk-size SIZE     Total sparse raw disk size (env: DISK_SIZE)
+                       Default: 36G
+  --root-size SIZE     LVM lv_root size (env: ROOT_SIZE)
+                       Default: 16G
+  --var-size SIZE      LVM lv_var size, fixed or %FREE (env: VAR_SIZE)
+                       Default: 100%FREE
+  --vg-name NAME       LVM volume group name (env: VG_NAME)
+                       Default: vg_alma
+  --ssh-key KEY|FILE   SSH public key string or path to authorized_keys file
+                       (env: SSH_AUTHORIZED_KEY). Defaults to key in
+                       build/config-img.toml if present; skipped if empty.
+  --no-ssh-key         Skip injecting an SSH authorized key.
+  --config-toml PATH   Path to config-img.toml for default SSH key lookup
+                       (env: CONFIG_TOML).
+                       Default: <repo>/build/config-img.toml
+  --karg ARG           Additional kernel argument (repeatable).
+  --no-pull            Do not run 'podman pull' before installing.
+  --no-compress        Create sparse qcow2 without zlib compression (-c).
+  -h, --help           Show this help message and exit.
+
+Examples:
+  sudo $(basename "$0") --image ghcr.io/braccae/alma:dx --output ./output/alma/dx/qcow2/disk.qcow2
+  sudo $(basename "$0") --disk-size 40G --root-size 20G --var-size 100%FREE --vg-name vg_alma
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --image)
+            IMAGE_REF="${2:?--image requires a value}"
+            shift 2
+            ;;
+        --output)
+            OUTPUT_PATH="${2:?--output requires a value}"
+            shift 2
+            ;;
+        --disk-size)
+            DISK_SIZE="${2:?--disk-size requires a value}"
+            shift 2
+            ;;
+        --root-size)
+            ROOT_SIZE="${2:?--root-size requires a value}"
+            shift 2
+            ;;
+        --var-size)
+            VAR_SIZE="${2:?--var-size requires a value}"
+            shift 2
+            ;;
+        --vg-name)
+            VG_NAME="${2:?--vg-name requires a value}"
+            shift 2
+            ;;
+        --ssh-key)
+            SSH_AUTHORIZED_KEY="${2-}"
+            shift 2
+            ;;
+        --no-ssh-key)
+            SSH_AUTHORIZED_KEY=""
+            shift
+            ;;
+        --config-toml)
+            CONFIG_TOML="${2:?--config-toml requires a value}"
+            shift 2
+            ;;
+        --karg)
+            EXTRA_KARGS+=("${2:?--karg requires a value}")
+            shift 2
+            ;;
+        --no-pull)
+            SKIP_PULL=1
+            shift
+            ;;
+        --no-compress)
+            COMPRESS_QCOW2=0
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ "$(id -u)" -ne 0 ]]; then
+    echo "Error: This script must be run as root (e.g. via sudo)." >&2
+    exit 1
+fi
+
+# Verify required host tools are available
+REQUIRED_CMDS=(
+    podman
+    losetup
+    sgdisk
+    partprobe
+    pvcreate
+    vgcreate
+    lvcreate
+    vgchange
+    vgs
+    mkfs.vfat
+    mkfs.ext4
+    mkfs.xfs
+    blkid
+    mount
+    umount
+    mountpoint
+    qemu-img
+    truncate
+)
+missing_cmds=()
+for cmd in "${REQUIRED_CMDS[@]}"; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        missing_cmds+=("$cmd")
+    fi
+done
+if [[ ${#missing_cmds[@]} -gt 0 ]]; then
+    echo "Error: Missing required host commands: ${missing_cmds[*]}" >&2
+    exit 1
+fi
+
+# Guard against colliding with an existing host LVM volume group
+if vgs "$VG_NAME" >/dev/null 2>&1; then
+    echo "Error: LVM volume group '${VG_NAME}' already exists on this host. Pass --vg-name to choose another." >&2
+    exit 1
+fi
+
+# Resolve SSH authorized key (default from build/config-img.toml when not explicitly set)
+if [[ "$SSH_AUTHORIZED_KEY" == "__DEFAULT__" ]]; then
+    SSH_AUTHORIZED_KEY=""
+    if [[ -f "$CONFIG_TOML" ]]; then
+        SSH_AUTHORIZED_KEY="$(sed -n 's/^[[:space:]]*key[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG_TOML" | head -n 1 || true)"
+    fi
+fi
+
+OUTPUT_DIR="$(dirname "$OUTPUT_PATH")"
+mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
+OUTPUT_PATH="${OUTPUT_DIR}/$(basename "$OUTPUT_PATH")"
+
+WORK_BASE="${TMPDIR:-${OUTPUT_DIR}}"
+WORK_DIR="$(mktemp -d "${WORK_BASE}/build-qcow2-lvm.XXXXXX")"
+TARGET_ROOT="${WORK_DIR}/target"
+RAW_IMG="${WORK_DIR}/disk.raw"
+LOOP_DEV=""
+VG_CREATED=0
+
+teardown_storage() {
+    set +e
+    if [[ -n "${TARGET_ROOT:-}" ]]; then
+        if mountpoint -q "${TARGET_ROOT}/boot/efi" 2>/dev/null; then
+            umount "${TARGET_ROOT}/boot/efi"
+        fi
+        if mountpoint -q "${TARGET_ROOT}/boot" 2>/dev/null; then
+            umount "${TARGET_ROOT}/boot"
+        fi
+        if mountpoint -q "${TARGET_ROOT}/var" 2>/dev/null; then
+            umount "${TARGET_ROOT}/var"
+        fi
+        if mountpoint -q "${TARGET_ROOT}" 2>/dev/null; then
+            umount -R "${TARGET_ROOT}"
+        fi
+    fi
+    sync
+    if [[ "${VG_CREATED:-0}" -eq 1 ]] && [[ -n "${VG_NAME:-}" ]]; then
+        vgchange -an "${VG_NAME}" >/dev/null 2>&1 || true
+        VG_CREATED=0
+    fi
+    if [[ -n "${LOOP_DEV:-}" ]]; then
+        losetup -d "${LOOP_DEV}" >/dev/null 2>&1 || true
+        LOOP_DEV=""
+    fi
+}
+
+cleanup() {
+    local rc=$?
+    teardown_storage
+    if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}" ]]; then
+        rm -rf "${WORK_DIR}"
+    fi
+    exit "$rc"
+}
+trap cleanup EXIT INT TERM
+
+echo "=== Building qcow2 image with LVM2 ==="
+echo "  Image:     ${IMAGE_REF}"
+echo "  Output:    ${OUTPUT_PATH}"
+echo "  Disk size: ${DISK_SIZE}"
+echo "  VG name:   ${VG_NAME}"
+echo "  lv_root:   ${ROOT_SIZE} (XFS, /)"
+echo "  lv_var:    ${VAR_SIZE} (XFS, /var)"
+
+if [[ "$SKIP_PULL" -eq 0 ]]; then
+    echo "--- Pulling container image ${IMAGE_REF} ---"
+    podman pull "$IMAGE_REF"
+fi
+
+echo "--- Creating sparse raw disk image (${DISK_SIZE}) ---"
+truncate -s "$DISK_SIZE" "$RAW_IMG"
+LOOP_DEV="$(losetup --find --show --partscan "$RAW_IMG")"
+echo "Attached loop device: ${LOOP_DEV}"
+
+echo "--- Partitioning ${LOOP_DEV} (GPT: EFI 512M, /boot 1G, LVM rest) ---"
+sgdisk --zap-all "$LOOP_DEV"
+sgdisk -n 1:0:+512M -t 1:ef00 -c 1:EFI "$LOOP_DEV"
+sgdisk -n 2:0:+1G   -t 2:8300 -c 2:boot "$LOOP_DEV"
+sgdisk -n 3:0:0     -t 3:8e00 -c 3:lvm "$LOOP_DEV"
+partprobe "$LOOP_DEV" || true
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm settle || true
+fi
+
+for part in "${LOOP_DEV}p1" "${LOOP_DEV}p2" "${LOOP_DEV}p3"; do
+    for _ in $(seq 1 20); do
+        [[ -b "$part" ]] && break
+        sleep 0.25
+    done
+    if [[ ! -b "$part" ]]; then
+        echo "Error: Partition device ${part} did not appear." >&2
+        exit 1
+    fi
+done
+
+echo "--- Creating LVM2 PV, VG (${VG_NAME}), and LVs (lv_root, lv_var) ---"
+pvcreate --yes --force "${LOOP_DEV}p3"
+vgcreate --yes "$VG_NAME" "${LOOP_DEV}p3"
+VG_CREATED=1
+
+lvcreate --yes -L "$ROOT_SIZE" -n lv_root "$VG_NAME"
+if [[ "$VAR_SIZE" == *%* ]]; then
+    lvcreate --yes -l "$VAR_SIZE" -n lv_var "$VG_NAME"
+else
+    lvcreate --yes -L "$VAR_SIZE" -n lv_var "$VG_NAME"
+fi
+vgchange -ay "$VG_NAME"
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm settle || true
+fi
+
+LV_ROOT_DEV="/dev/${VG_NAME}/lv_root"
+LV_VAR_DEV="/dev/${VG_NAME}/lv_var"
+
+echo "--- Formatting filesystems ---"
+mkfs.vfat -F 32 -n EFI "${LOOP_DEV}p1"
+mkfs.ext4 -F -L boot "${LOOP_DEV}p2"
+mkfs.xfs -f -L root "$LV_ROOT_DEV"
+mkfs.xfs -f -L var "$LV_VAR_DEV"
+
+EFI_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p1")"
+BOOT_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p2")"
+ROOT_UUID="$(blkid -s UUID -o value "$LV_ROOT_DEV")"
+VAR_UUID="$(blkid -s UUID -o value "$LV_VAR_DEV")"
+
+echo "  EFI  UUID: ${EFI_UUID}"
+echo "  boot UUID: ${BOOT_UUID}"
+echo "  root UUID: ${ROOT_UUID}"
+echo "  var  UUID: ${VAR_UUID}"
+
+echo "--- Mounting target filesystems under ${TARGET_ROOT} ---"
+mkdir -p "$TARGET_ROOT"
+mount "$LV_ROOT_DEV" "$TARGET_ROOT"
+mkdir -p "${TARGET_ROOT}/boot" "${TARGET_ROOT}/var"
+mount "${LOOP_DEV}p2" "${TARGET_ROOT}/boot"
+mkdir -p "${TARGET_ROOT}/boot/efi"
+mount "${LOOP_DEV}p1" "${TARGET_ROOT}/boot/efi"
+mount "$LV_VAR_DEV" "${TARGET_ROOT}/var"
+
+# Prepare optional SSH authorized_keys mount for bootc install
+SSH_MOUNTS=()
+SSH_BOOTC_ARGS=()
+if [[ -n "$SSH_AUTHORIZED_KEY" ]]; then
+    SSH_KEY_FILE="${WORK_DIR}/authorized_keys"
+    if [[ -f "$SSH_AUTHORIZED_KEY" ]]; then
+        cp "$SSH_AUTHORIZED_KEY" "$SSH_KEY_FILE"
+    else
+        printf '%s\n' "$SSH_AUTHORIZED_KEY" > "$SSH_KEY_FILE"
+    fi
+    chmod 0600 "$SSH_KEY_FILE"
+    SSH_MOUNTS=(-v "${SSH_KEY_FILE}:/tmp/root_authorized_keys:ro")
+    SSH_BOOTC_ARGS=(--root-ssh-authorized-keys /tmp/root_authorized_keys)
+    echo "--- Injecting SSH authorized key for root ---"
+fi
+
+KARG_ARGS=(
+    --karg "rd.lvm.lv=${VG_NAME}/lv_root"
+    --karg "rd.lvm.lv=${VG_NAME}/lv_var"
+)
+for karg in "${EXTRA_KARGS[@]}"; do
+    KARG_ARGS+=(--karg "$karg")
+done
+
+echo "--- Running bootc install to-existing-root ---"
+podman run \
+    --rm \
+    --privileged \
+    --pid=host \
+    --security-opt label=disable \
+    -v /var/lib/containers:/var/lib/containers \
+    -v /dev:/dev \
+    -v "${TARGET_ROOT}:/target" \
+    "${SSH_MOUNTS[@]}" \
+    --entrypoint "" \
+    "$IMAGE_REF" \
+    bootc install to-existing-root \
+        --generic-image \
+        --target-imgref "$IMAGE_REF" \
+        --skip-fetch-check \
+        "${KARG_ARGS[@]}" \
+        "${SSH_BOOTC_ARGS[@]}" \
+        /target
+
+echo "--- Ensuring /etc/fstab entries in deployed ostree root ---"
+DEPLOY_ETC="$(find "${TARGET_ROOT}/ostree/deploy" -maxdepth 4 -type d -path "*/deploy/*.0/etc" | head -n 1)"
+if [[ -z "$DEPLOY_ETC" ]] || [[ ! -d "$DEPLOY_ETC" ]]; then
+    echo "Error: Could not locate deployed ostree etc directory under ${TARGET_ROOT}/ostree/deploy." >&2
+    exit 1
+fi
+FSTAB_PATH="${DEPLOY_ETC}/fstab"
+touch "$FSTAB_PATH"
+
+ensure_fstab_entry() {
+    local mount_point="$1"
+    local line="$2"
+    if ! awk -v mp="$mount_point" '$1 !~ /^#/ && $2 == mp { found=1 } END { exit !found }' "$FSTAB_PATH"; then
+        echo "$line" >> "$FSTAB_PATH"
+    fi
+}
+
+ensure_fstab_entry "/boot"     "UUID=${BOOT_UUID} /boot ext4 defaults 0 2"
+ensure_fstab_entry "/boot/efi" "UUID=${EFI_UUID} /boot/efi vfat umask=0077,shortname=winnt 0 2"
+ensure_fstab_entry "/var"      "UUID=${VAR_UUID} /var xfs defaults 0 0"
+
+echo "Resulting ${FSTAB_PATH}:"
+cat "$FSTAB_PATH"
+
+echo "--- Labeling separate /var LV for SELinux ---"
+# Ensure the freshly formatted /var mountpoint carries var_t (and sync any
+# files bootc seeded into the stateroot var directory) so SELinux enforcing
+# boots cleanly even when built on a non-SELinux host such as Ubuntu.
+podman run \
+    --rm \
+    --privileged \
+    --security-opt label=disable \
+    -v "${TARGET_ROOT}:/target" \
+    --entrypoint "" \
+    "$IMAGE_REF" \
+    bash -euo pipefail -c '
+        stateroot_var="$(find /target/ostree/deploy -maxdepth 2 -type d -name var | head -n 1)"
+        if [[ -n "$stateroot_var" ]] && [[ -d "$stateroot_var" ]] && [[ -n "$(ls -A "$stateroot_var")" ]]; then
+            cp -aT "$stateroot_var" /target/var
+        fi
+        if command -v chcon >/dev/null 2>&1; then
+            chcon system_u:object_r:var_t:s0 /target/var || true
+        fi
+    '
+
+echo "--- Unmounting and deactivating LVM before conversion ---"
+teardown_storage
+
+echo "--- Converting raw disk image to qcow2 ---"
+QEMU_IMG_ARGS=(-f raw -O qcow2)
+if [[ "$COMPRESS_QCOW2" -eq 1 ]]; then
+    QEMU_IMG_ARGS+=(-c)
+fi
+qemu-img convert "${QEMU_IMG_ARGS[@]}" "$RAW_IMG" "$OUTPUT_PATH"
+
+if [[ -n "${SUDO_UID:-}" ]] && [[ -n "${SUDO_GID:-}" ]]; then
+    chown "${SUDO_UID}:${SUDO_GID}" "$OUTPUT_PATH"
+fi
+
+echo "=== Build complete: ${OUTPUT_PATH} ==="
+ls -lh "$OUTPUT_PATH"
