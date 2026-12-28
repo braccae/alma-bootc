@@ -3,10 +3,13 @@ Description=Watch staged OpenBao certificates (%i)
 Documentation=https://openbao.org/docs/agent-and-proxy/agent/
 
 [Path]
+# Watch only changes. PathExists= on these persistent staging files makes
+# systemd retrigger the oneshot unit in a tight loop after each successful
+# install, because the files are intentionally left in place. Enrollment
+# starts the install service explicitly, and the agent's first render or
+# renewal changes bundle.pem, which triggers this path unit.
 PathChanged=/var/lib/openbao/%i/staging/bundle.pem
 PathChanged=/var/lib/openbao/%i/staging/root-ca.pem
-PathExists=/var/lib/openbao/%i/staging/bundle.pem
-PathExists=/var/lib/openbao/%i/staging/root-ca.pem
 Unit=openbao-cert-install@%i.service
 
 [Install]
