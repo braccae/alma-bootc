@@ -2,6 +2,17 @@ name: Build and push qcow2 image
 
 on:
   workflow_dispatch:
+    inputs:
+      image_name:
+        description: "Image name under ghcr.io/braccae"
+        required: false
+        type: string
+        default: "alma"
+      tag:
+        description: "Image tag / variant (e.g. dx, k3s, latest)"
+        required: false
+        type: string
+        default: "k3s"
   ## For testing
   push:
     branches: [main]
@@ -11,8 +22,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: alma
-  TAG: k3s
 
 jobs:
   build-qcow2:
@@ -31,20 +40,38 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       ARCH: ${{ matrix.arch_name }}
+      IMAGE_NAME: ${{ inputs.image_name || 'alma' }}
+      TAG: ${{ inputs.tag || 'k3s' }}
     steps:
-      - name: Install podman and just
+      - name: Install podman and rclone
         run: |
           sudo apt update
-          sudo apt install -y podman just rclone
+          sudo apt install -y podman rclone
 
       - name: Checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build image using justfile
+      - name: Build qcow2 image
         id: build-image
         run: |
-          sudo just build-disk-image ${{ env.IMAGE_NAME }} ${{ env.TAG }}
+          IMAGE_REF="${{ env.REGISTRY }}/braccae/${{ env.IMAGE_NAME }}:${{ env.TAG }}"
+          OUTPUT_DIR="output/${{ env.IMAGE_NAME }}/${{ env.TAG }}"
+          sudo podman pull "$IMAGE_REF"
+          sudo mkdir -p "$OUTPUT_DIR"
+          sudo podman run \
+            --rm \
+            --privileged \
+            --pull=newer \
+            --security-opt label=type:unconfined_t \
+            -v ./build/config-img.toml:/config.toml:ro \
+            -v "./$OUTPUT_DIR:/output" \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            quay.io/centos-bootc/bootc-image-builder:latest \
+            --type qcow2 \
+            --use-librepo=True \
+            --rootfs xfs \
+            "$IMAGE_REF"
 
       - name: Push via Rclone
         run: |
