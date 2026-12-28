@@ -96,8 +96,10 @@ the supported way to turn it on:
 2. enables and starts `nix.mount`,
 3. relabels `/nix` and `/var/lib/nix` using the SELinux module baked into the
    image,
-4. enables and starts `nix-daemon.socket`, then verifies the socket and prints
-   `nix --version`.
+4. re-runs the `/nix` tmpfiles entries after the mount so
+   `/nix/var/nix/daemon-socket` exists (tmpfiles at boot runs before the bind
+   mount), then enables and starts `nix-daemon.socket` and verifies the socket
+   and `nix --version`.
 
 It is idempotent and re-execs itself through `run0` when not run as root. On
 images that do not ship Nix it exits with an explanatory error instead of
