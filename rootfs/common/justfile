@@ -80,6 +80,13 @@ setup-nix:
         restorecon -RF /nix /var/lib/nix
     fi
 
+    echo "==> creating Nix daemon runtime directories"
+    # The Nix RPM's tmpfiles entries create /nix/var/nix/daemon-socket, but
+    # tmpfiles ran at boot before nix.mount and skipped/could not see the
+    # persistent store. Re-run the /nix tmpfiles entries once after mounting,
+    # otherwise nix-daemon.socket's ConditionPathIsReadWrite check fails.
+    systemd-tmpfiles --create --prefix=/nix
+
     echo "==> enabling nix-daemon.socket"
     systemctl enable --now nix-daemon.socket
 
