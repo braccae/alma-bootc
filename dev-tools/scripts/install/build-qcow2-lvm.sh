@@ -248,15 +248,29 @@ echo "Attached loop device: ${LOOP_DEV}"
 
 echo "--- Partitioning ${LOOP_DEV} (GPT: EFI 512M, /boot 1G, LVM rest) ---"
 sgdisk --zap-all "$LOOP_DEV"
-sgdisk -n 1:0:+512M -t 1:ef00 -c 1:EFI "$LOOP_DEV"
-sgdisk -n 2:0:+1G   -t 2:8300 -c 2:boot "$LOOP_DEV"
-sgdisk -n 3:0:0     -t 3:8e00 -c 3:lvm "$LOOP_DEV"
+if [[ "$(uname -m)" == "x86_64" ]]; then
+    echo "  (x86_64: adding 2M BIOS Boot Partition ef02 for bootupd GRUB BIOS+UEFI)"
+    sgdisk -n 1:0:+2M   -t 1:ef02 -c 1:bios_boot "$LOOP_DEV"
+    sgdisk -n 2:0:+512M -t 2:ef00 -c 2:EFI "$LOOP_DEV"
+    sgdisk -n 3:0:+1G   -t 3:8300 -c 3:boot "$LOOP_DEV"
+    sgdisk -n 4:0:0     -t 4:8e00 -c 4:lvm "$LOOP_DEV"
+    EFI_PART="${LOOP_DEV}p2"
+    BOOT_PART="${LOOP_DEV}p3"
+    LVM_PART="${LOOP_DEV}p4"
+else
+    sgdisk -n 1:0:+512M -t 1:ef00 -c 1:EFI "$LOOP_DEV"
+    sgdisk -n 2:0:+1G   -t 2:8300 -c 2:boot "$LOOP_DEV"
+    sgdisk -n 3:0:0     -t 3:8e00 -c 3:lvm "$LOOP_DEV"
+    EFI_PART="${LOOP_DEV}p1"
+    BOOT_PART="${LOOP_DEV}p2"
+    LVM_PART="${LOOP_DEV}p3"
+fi
 partprobe "$LOOP_DEV" || true
 if command -v udevadm >/dev/null 2>&1; then
     udevadm settle || true
 fi
 
-for part in "${LOOP_DEV}p1" "${LOOP_DEV}p2" "${LOOP_DEV}p3"; do
+for part in "$EFI_PART" "$BOOT_PART" "$LVM_PART"; do
     for _ in $(seq 1 20); do
         [[ -b "$part" ]] && break
         sleep 0.25
@@ -268,8 +282,8 @@ for part in "${LOOP_DEV}p1" "${LOOP_DEV}p2" "${LOOP_DEV}p3"; do
 done
 
 echo "--- Creating LVM2 PV, VG (${VG_NAME}), and LVs (lv_root, lv_var) ---"
-pvcreate --yes --force "${LOOP_DEV}p3"
-vgcreate --yes "$VG_NAME" "${LOOP_DEV}p3"
+pvcreate --yes --force "$LVM_PART"
+vgcreate --yes "$VG_NAME" "$LVM_PART"
 VG_CREATED=1
 
 lvcreate --yes -L "$ROOT_SIZE" -n lv_root "$VG_NAME"
@@ -287,13 +301,13 @@ LV_ROOT_DEV="/dev/${VG_NAME}/lv_root"
 LV_VAR_DEV="/dev/${VG_NAME}/lv_var"
 
 echo "--- Formatting filesystems ---"
-mkfs.vfat -F 32 -n EFI "${LOOP_DEV}p1"
-mkfs.ext4 -F -L boot "${LOOP_DEV}p2"
+mkfs.vfat -F 32 -n EFI "$EFI_PART"
+mkfs.ext4 -F -L boot "$BOOT_PART"
 mkfs.xfs -f -L root "$LV_ROOT_DEV"
 mkfs.xfs -f -L var "$LV_VAR_DEV"
 
-EFI_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p1")"
-BOOT_UUID="$(blkid -s UUID -o value "${LOOP_DEV}p2")"
+EFI_UUID="$(blkid -s UUID -o value "$EFI_PART")"
+BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
 ROOT_UUID="$(blkid -s UUID -o value "$LV_ROOT_DEV")"
 VAR_UUID="$(blkid -s UUID -o value "$LV_VAR_DEV")"
 
@@ -306,9 +320,9 @@ echo "--- Mounting target filesystems under ${TARGET_ROOT} ---"
 mkdir -p "$TARGET_ROOT"
 mount "$LV_ROOT_DEV" "$TARGET_ROOT"
 mkdir -p "${TARGET_ROOT}/boot" "${TARGET_ROOT}/var"
-mount "${LOOP_DEV}p2" "${TARGET_ROOT}/boot"
+mount "$BOOT_PART" "${TARGET_ROOT}/boot"
 mkdir -p "${TARGET_ROOT}/boot/efi"
-mount "${LOOP_DEV}p1" "${TARGET_ROOT}/boot/efi"
+mount "$EFI_PART" "${TARGET_ROOT}/boot/efi"
 mount "$LV_VAR_DEV" "${TARGET_ROOT}/var"
 
 # Prepare optional SSH authorized_keys mount for bootc install
