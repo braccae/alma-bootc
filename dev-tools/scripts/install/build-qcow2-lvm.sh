@@ -23,6 +23,8 @@ ROOT_SIZE="${ROOT_SIZE:-16G}"
 VAR_SIZE="${VAR_SIZE:-100%FREE}"
 VG_NAME="${VG_NAME:-vg_alma}"
 CONFIG_TOML="${CONFIG_TOML:-${REPO_ROOT}/build/config-img.toml}"
+ADMIN_USER="${ADMIN_USER-__DEFAULT__}"
+ADMIN_GROUPS="${ADMIN_GROUPS-__DEFAULT__}"
 SSH_AUTHORIZED_KEY="${SSH_AUTHORIZED_KEY-__DEFAULT__}"
 SKIP_PULL="${SKIP_PULL:-0}"
 COMPRESS_QCOW2="${COMPRESS_QCOW2:-1}"
@@ -48,6 +50,12 @@ Options:
                        Default: 100%FREE
   --vg-name NAME       LVM volume group name (env: VG_NAME)
                        Default: vg_alma
+  --admin-user NAME    Admin username to provision (env: ADMIN_USER).
+                       Defaults to [[customizations.user]] name in
+                       build/config-img.toml (fallback: core). Empty disables.
+  --admin-groups CSV   Comma-separated supplementary groups for admin user
+                       (env: ADMIN_GROUPS). Defaults to config-img.toml
+                       groups (fallback: wheel).
   --ssh-key KEY|FILE   SSH public key string or path to authorized_keys file
                        (env: SSH_AUTHORIZED_KEY). Defaults to key in
                        build/config-img.toml if present; skipped if empty.
@@ -90,6 +98,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --vg-name)
             VG_NAME="${2:?--vg-name requires a value}"
+            shift 2
+            ;;
+        --admin-user)
+            ADMIN_USER="${2-}"
+            shift 2
+            ;;
+        --admin-groups)
+            ADMIN_GROUPS="${2-}"
             shift 2
             ;;
         --ssh-key)
@@ -171,7 +187,27 @@ if vgs "$VG_NAME" >/dev/null 2>&1; then
     exit 1
 fi
 
-# Resolve SSH authorized key (default from build/config-img.toml when not explicitly set)
+# Resolve admin user, groups, and SSH authorized key (default from build/config-img.toml)
+if [[ "$ADMIN_USER" == "__DEFAULT__" ]]; then
+    ADMIN_USER="core"
+    if [[ -f "$CONFIG_TOML" ]]; then
+        parsed_user="$(sed -n '/^\[\[customizations\.user\]\]/,/^\[/ s/^[[:space:]]*name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$CONFIG_TOML" | head -n 1 || true)"
+        if [[ -n "$parsed_user" ]]; then
+            ADMIN_USER="$parsed_user"
+        fi
+    fi
+fi
+
+if [[ "$ADMIN_GROUPS" == "__DEFAULT__" ]]; then
+    ADMIN_GROUPS="wheel"
+    if [[ -f "$CONFIG_TOML" ]]; then
+        parsed_groups="$(sed -n '/^\[\[customizations\.user\]\]/,/^\[/ s/^[[:space:]]*groups[[:space:]]*=[[:space:]]*\[\(.*\)\].*/\1/p' "$CONFIG_TOML" | head -n 1 | tr -d '"[:space:]' || true)"
+        if [[ -n "$parsed_groups" ]]; then
+            ADMIN_GROUPS="$parsed_groups"
+        fi
+    fi
+fi
+
 if [[ "$SSH_AUTHORIZED_KEY" == "__DEFAULT__" ]]; then
     SSH_AUTHORIZED_KEY=""
     if [[ -f "$CONFIG_TOML" ]]; then
@@ -230,12 +266,13 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "=== Building qcow2 image with LVM2 ==="
-echo "  Image:     ${IMAGE_REF}"
-echo "  Output:    ${OUTPUT_PATH}"
-echo "  Disk size: ${DISK_SIZE}"
-echo "  VG name:   ${VG_NAME}"
-echo "  lv_root:   ${ROOT_SIZE} (XFS, /)"
-echo "  lv_var:    ${VAR_SIZE} (XFS, /var)"
+echo "  Image:      ${IMAGE_REF}"
+echo "  Output:     ${OUTPUT_PATH}"
+echo "  Disk size:  ${DISK_SIZE}"
+echo "  VG name:    ${VG_NAME}"
+echo "  lv_root:    ${ROOT_SIZE} (XFS, /)"
+echo "  lv_var:     ${VAR_SIZE} (XFS, /var)"
+echo "  Admin user: ${ADMIN_USER:-<none>} (groups: ${ADMIN_GROUPS:-<none>})"
 
 if [[ "$SKIP_PULL" -eq 0 ]]; then
     echo "--- Pulling container image ${IMAGE_REF} ---"
@@ -434,6 +471,112 @@ ensure_fstab_entry "/var"      "UUID=${VAR_UUID} /var xfs defaults 0 0"
 
 echo "Resulting ${FSTAB_PATH}:"
 cat "$FSTAB_PATH"
+
+DEPLOY_ROOT="$(dirname "$DEPLOY_ETC")"
+
+if [[ -n "$ADMIN_USER" ]]; then
+    echo "--- Provisioning admin user '${ADMIN_USER}' (groups: ${ADMIN_GROUPS:-<none>}) ---"
+    mkdir -p "${DEPLOY_ETC}/sysusers.d" "${DEPLOY_ETC}/tmpfiles.d"
+
+    SYSUSERS_FILE="${DEPLOY_ETC}/sysusers.d/99-bootc-admin-user.conf"
+    {
+        printf 'g %s 1000\n' "$ADMIN_USER"
+        printf 'u %s 1000:1000 "Admin user" /var/home/%s /bin/bash\n' "$ADMIN_USER" "$ADMIN_USER"
+        if [[ -n "$ADMIN_GROUPS" ]]; then
+            IFS=',' read -ra _admin_groups <<< "$ADMIN_GROUPS"
+            for grp in "${_admin_groups[@]}"; do
+                grp="${grp// /}"
+                if [[ -n "$grp" ]] && [[ "$grp" != "$ADMIN_USER" ]]; then
+                    printf 'm %s %s\n' "$ADMIN_USER" "$grp"
+                fi
+            done
+        fi
+    } > "$SYSUSERS_FILE"
+    chmod 0644 "$SYSUSERS_FILE"
+
+    # Materialize the user directly into the deployed /etc/{passwd,group,shadow,gshadow}
+    # so first boot does not depend on systemd-sysusers.service ConditionNeedsUpdate=/etc.
+    podman run \
+        --rm \
+        --privileged \
+        --security-opt label=disable \
+        -v "${DEPLOY_ROOT}:/deploy" \
+        --entrypoint "" \
+        "$IMAGE_REF" \
+        systemd-sysusers --root=/deploy /deploy/etc/sysusers.d/99-bootc-admin-user.conf
+
+    # Ensure rootless podman subuid/subgid ranges exist for the admin user.
+    for subfile in subuid subgid; do
+        touch "${DEPLOY_ETC}/${subfile}"
+        if ! grep -q "^${ADMIN_USER}:" "${DEPLOY_ETC}/${subfile}"; then
+            printf '%s:100000:65536\n' "$ADMIN_USER" >> "${DEPLOY_ETC}/${subfile}"
+        fi
+    done
+
+    # Create home directory and authorized_keys at boot via systemd-tmpfiles
+    # (after /var LV is mounted) so SELinux labels (user_home_dir_t, ssh_home_t)
+    # are applied natively under enforcing policy.
+    TMPFILES_SSH="${DEPLOY_ETC}/tmpfiles.d/99-bootc-admin-ssh.conf"
+    {
+        printf 'd /var/home/%s 0700 %s %s -\n' "$ADMIN_USER" "$ADMIN_USER" "$ADMIN_USER"
+        if [[ -n "${SSH_KEY_FILE:-}" ]] && [[ -f "$SSH_KEY_FILE" ]]; then
+            SSH_KEY_B64="$(base64 -w0 "$SSH_KEY_FILE")"
+            printf 'd /var/home/%s/.ssh 0700 %s %s -\n' "$ADMIN_USER" "$ADMIN_USER" "$ADMIN_USER"
+            printf 'f~ /var/home/%s/.ssh/authorized_keys 0600 %s %s - %s\n' \
+                "$ADMIN_USER" "$ADMIN_USER" "$ADMIN_USER" "$SSH_KEY_B64"
+        fi
+    } > "$TMPFILES_SSH"
+    chmod 0644 "$TMPFILES_SSH"
+
+    # Build-time sanity checks for admin user and SSH key provisioning
+    if ! grep -q "^${ADMIN_USER}:" "${DEPLOY_ETC}/passwd"; then
+        echo "Error: Admin user '${ADMIN_USER}' missing from ${DEPLOY_ETC}/passwd" >&2
+        exit 1
+    fi
+    if [[ ",${ADMIN_GROUPS}," == *",wheel,"* ]] && ! grep -qE "^wheel:.*\b${ADMIN_USER}\b" "${DEPLOY_ETC}/group"; then
+        echo "Error: Admin user '${ADMIN_USER}' missing from wheel group in ${DEPLOY_ETC}/group" >&2
+        exit 1
+    fi
+    if [[ -n "${SSH_KEY_FILE:-}" ]] && [[ -f "$SSH_KEY_FILE" ]] && ! grep -q "authorized_keys" "$TMPFILES_SSH"; then
+        echo "Error: SSH authorized_keys tmpfiles entry missing from ${TMPFILES_SSH}" >&2
+        exit 1
+    fi
+    echo "Provisioned user: $(grep "^${ADMIN_USER}:" "${DEPLOY_ETC}/passwd")"
+    echo "Wheel group:      $(grep "^wheel:" "${DEPLOY_ETC}/group")"
+fi
+
+echo "--- Restoring SELinux labels on modified /etc files ---"
+# Ensure files created or rewritten by this script / systemd-sysusers carry
+# exact targeted policy labels (shadow_t, passwd_file_t, etc_t) even when built
+# on a non-SELinux host such as Ubuntu.
+podman run \
+    --rm \
+    --privileged \
+    --security-opt label=disable \
+    -v "${DEPLOY_ROOT}:/deploy" \
+    --entrypoint "" \
+    "$IMAGE_REF" \
+    bash -euo pipefail -c '
+        fc="/etc/selinux/targeted/contexts/files/file_contexts"
+        if command -v setfiles >/dev/null 2>&1 && [[ -f "$fc" ]]; then
+            paths=()
+            for p in \
+                /deploy/etc/fstab \
+                /deploy/etc/passwd \
+                /deploy/etc/group \
+                /deploy/etc/shadow \
+                /deploy/etc/gshadow \
+                /deploy/etc/subuid \
+                /deploy/etc/subgid \
+                /deploy/etc/sysusers.d \
+                /deploy/etc/tmpfiles.d; do
+                [[ -e "$p" ]] && paths+=("$p")
+            done
+            if [[ ${#paths[@]} -gt 0 ]]; then
+                setfiles -F -r /deploy "$fc" "${paths[@]}"
+            fi
+        fi
+    '
 
 echo "--- Seeding and labeling separate /var LV for SELinux ---"
 # Mount lv_var separately after bootc install, copy any files bootc seeded into
