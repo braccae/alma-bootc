@@ -711,6 +711,21 @@ install-nix:
     mkdir -p /var/lib/nix
     cp -a /nix/. /var/lib/nix/
 
+# Install a pinned pnpm globally under /usr/local without runtime corepack downloads
+[group('alma-variants')]
+install-pnpm version="12.31.0":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PNPM_VERSION="{{version}}"
+    npm install -g --prefix /usr/local --no-audit --no-fund "pnpm@${PNPM_VERSION}"
+    npm cache clean --force
+    rm -rf /root/.npm /var/roothome/.npm /tmp/npm-*
+    INSTALLED="$(/usr/local/bin/pnpm --version)"
+    if [ "${INSTALLED}" != "${PNPM_VERSION}" ]; then
+        echo "ERROR: expected pnpm ${PNPM_VERSION}, got ${INSTALLED}" >&2
+        exit 1
+    fi
+
 # Install QEMU/KVM/libvirt virtualization stack, distrobox, and NFS/idmap utilities for HCI
 [group('alma-variants')]
 install-hci-virt:

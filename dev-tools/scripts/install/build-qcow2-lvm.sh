@@ -17,6 +17,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 # Defaults (all overridable via environment variables or CLI flags)
 IMAGE_REF="${IMAGE_REF:-ghcr.io/braccae/alma:dx}"
+TARGET_IMGREF="${TARGET_IMGREF:-}"
 OUTPUT_PATH="${OUTPUT_PATH:-./output/qcow2/disk.qcow2}"
 DISK_SIZE="${DISK_SIZE:-36G}"
 ROOT_SIZE="${ROOT_SIZE:-16G}"
@@ -40,6 +41,8 @@ lv_var) using 'bootc install to-filesystem'. Must be run as root (sudo).
 Options:
   --image REF          Container image reference (env: IMAGE_REF)
                        Default: ghcr.io/braccae/alma:dx
+  --target-imgref REF  Target image reference recorded for future bootc
+                       upgrades (env: TARGET_IMGREF). Defaults to --image.
   --output PATH        Output qcow2 file path (env: OUTPUT_PATH)
                        Default: ./output/qcow2/disk.qcow2
   --disk-size SIZE     Total sparse raw disk size (env: DISK_SIZE)
@@ -78,6 +81,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --image)
             IMAGE_REF="${2:?--image requires a value}"
+            shift 2
+            ;;
+        --target-imgref)
+            TARGET_IMGREF="${2:?--target-imgref requires a value}"
             shift 2
             ;;
         --output)
@@ -411,7 +418,7 @@ podman run \
         --root-mount-spec "UUID=${ROOT_UUID}" \
         --boot-mount-spec "UUID=${BOOT_UUID}" \
         --generic-image \
-        --target-imgref "$IMAGE_REF" \
+        --target-imgref "${TARGET_IMGREF:-$IMAGE_REF}" \
         --skip-fetch-check \
         --skip-finalize \
         "${KARG_ARGS[@]}" \
