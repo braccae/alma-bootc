@@ -1,6 +1,22 @@
 #!/bin/sh
-# Refresh the OpenBao host identity when NetworkManager changes addresses.
+# Refresh the OpenBao host identity when NetworkManager changes addresses or hostname.
 set -eu
+
+iface="${1:-}"
+action="${2:-}"
+
+case "$action" in
+    up|dhcp4-change|dhcp6-change|hostname) ;;
+    *) exit 0 ;;
+esac
+
+# Skip virtual interfaces excluded by /usr/libexec/openbao/host-identity
+# (EXCLUDED_IFACE_PREFIXES) so container/VM churn cannot storm restarts.
+if [ "$action" != "hostname" ]; then
+    case "$iface" in
+        lo|veth*|docker*|podman*|cni*|flannel*|cali*|virbr*|vnet*|br-*|kube*) exit 0 ;;
+    esac
+fi
 
 command -v systemctl >/dev/null 2>&1 || exit 0
 systemctl --no-block try-restart openbao-host-identity.service || true

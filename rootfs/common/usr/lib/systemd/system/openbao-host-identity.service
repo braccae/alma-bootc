@@ -4,6 +4,9 @@ Documentation=https://openbao.org/docs/agent-and-proxy/agent/
 After=local-fs.target network.target NetworkManager.service
 Before=openbao-agent@host.service openbao-cert-install@host.service
 ConditionPathExists=/usr/libexec/openbao/host-identity
+# Allow bursts of NetworkManager dispatcher refreshes during multi-interface
+# boot without tripping start-limit-hit.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
