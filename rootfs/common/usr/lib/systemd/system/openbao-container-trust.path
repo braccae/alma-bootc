@@ -3,8 +3,11 @@ Description=Watch host CA trust bundle changes
 Documentation=https://openbao.org/docs/agent-and-proxy/agent/
 
 [Path]
+# Watch only changes. PathExists= on the persistent CA bundle makes systemd
+# retrigger the oneshot unit in a tight loop after each sync until it hits
+# unit-start-limit-hit. Initial boot sync is handled by
+# openbao-container-trust.service, which is enabled directly.
 PathChanged=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
-PathExists=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
 Unit=openbao-container-trust.service
 
 [Install]

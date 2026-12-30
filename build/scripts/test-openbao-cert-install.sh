@@ -190,13 +190,115 @@ PATH="${TEST_ROOT}/bin:${PATH}" "${UNENROLL}" >/dev/null
 [ ! -e "${OPENBAO_CONFIG_ROOT}/host" ]
 [ -e "${TEST_ROOT}/service/nginx.crt" ]
 
-# The watch unit must not use PathExists on persistent staging files: they
-# remain after installation and would retrigger the oneshot service forever.
+# The watch units must not use PathExists on persistent files: they remain
+# after the oneshot service runs and would retrigger it until start-limit-hit.
 PATH_UNIT="${REPO_ROOT}/rootfs/common/usr/lib/systemd/system/openbao-cert-install@.path"
 if grep -q '^PathExists=' "${PATH_UNIT}"; then
     echo "PathExists= in ${PATH_UNIT} causes a post-install retrigger loop" >&2
     exit 1
 fi
 grep -q '^PathChanged=.*/staging/bundle\.pem$' "${PATH_UNIT}"
+
+TRUST_PATH_UNIT="${REPO_ROOT}/rootfs/common/usr/lib/systemd/system/openbao-container-trust.path"
+if grep -q '^PathExists=' "${TRUST_PATH_UNIT}"; then
+    echo "PathExists= in ${TRUST_PATH_UNIT} causes a post-sync retrigger loop" >&2
+    exit 1
+fi
+grep -q '^PathChanged=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle\.pem$' "${TRUST_PATH_UNIT}"
+grep -q 'openbao-container-trust\.service' "${REPO_ROOT}/Containerfile"
+
+# openbao-host-identity.service must disable start-rate limiting in [Unit] so
+# legitimate multi-interface boot bursts do not trip start-limit-hit.
+IDENTITY_SERVICE="${REPO_ROOT}/rootfs/common/usr/lib/systemd/system/openbao-host-identity.service"
+python3 - "${IDENTITY_SERVICE}" <<'EOF'
+import configparser, sys
+
+parser = configparser.ConfigParser(interpolation=None, strict=False)
+parser.optionxform = str
+parser.read(sys.argv[1], encoding="utf-8")
+val = parser.get("Unit", "StartLimitIntervalSec", fallback=None)
+if val != "0":
+    raise SystemExit(
+        f"Expected [Unit] StartLimitIntervalSec=0 in {sys.argv[1]}, got {val!r}"
+    )
+EOF
+
+# NetworkManager dispatcher must filter actions and skip virtual interfaces
+# excluded by host-identity's EXCLUDED_IFACE_PREFIXES.
+NM_DISPATCHER="${REPO_ROOT}/rootfs/common/etc/NetworkManager/dispatcher.d/90-openbao-host-identity"
+HOST_IDENTITY="${REPO_ROOT}/rootfs/common/usr/libexec/openbao/host-identity"
+sh -n "${NM_DISPATCHER}"
+
+NM_BIN="${TEST_ROOT}/nm-bin"
+NM_LOG="${TEST_ROOT}/nm-systemctl.log"
+mkdir -p "${NM_BIN}"
+cat > "${NM_BIN}/systemctl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "${NM_LOG}"
+EOF
+chmod +x "${NM_BIN}/systemctl"
+
+assert_nm_triggers() {
+    local iface="$1" action="$2"
+    : > "${NM_LOG}"
+    PATH="${NM_BIN}:${PATH}" "${NM_DISPATCHER}" "${iface}" "${action}"
+    if [ "$(cat "${NM_LOG}")" != "--no-block try-restart openbao-host-identity.service" ]; then
+        echo "expected NM dispatcher (${iface}, ${action}) to trigger try-restart, got: $(cat "${NM_LOG}")" >&2
+        exit 1
+    fi
+}
+
+assert_nm_skips() {
+    local iface="$1" action="$2"
+    : > "${NM_LOG}"
+    PATH="${NM_BIN}:${PATH}" "${NM_DISPATCHER}" "${iface}" "${action}"
+    if [ -s "${NM_LOG}" ]; then
+        echo "expected NM dispatcher (${iface}, ${action}) to skip, got: $(cat "${NM_LOG}")" >&2
+        exit 1
+    fi
+}
+
+assert_nm_triggers "eth0" "up"
+assert_nm_triggers "enp0s3" "dhcp4-change"
+assert_nm_triggers "wlp2s0" "dhcp6-change"
+assert_nm_triggers "none" "hostname"
+assert_nm_triggers "" "hostname"
+
+for action in pre-up down pre-down connectivity-change reapply dns-change vpn-up ""; do
+    assert_nm_skips "eth0" "${action}"
+done
+: > "${NM_LOG}"
+PATH="${NM_BIN}:${PATH}" "${NM_DISPATCHER}"
+if [ -s "${NM_LOG}" ]; then
+    echo "expected NM dispatcher with no args to skip, got: $(cat "${NM_LOG}")" >&2
+    exit 1
+fi
+
+for iface in lo veth1234 docker0 podman0 cni-podman0 flannel.1 cali0123 virbr0 vnet0 br-123456 kube-ipvs0; do
+    for action in up dhcp4-change dhcp6-change; do
+        assert_nm_skips "${iface}" "${action}"
+    done
+done
+
+# Ensure every EXCLUDED_IFACE_PREFIXES entry in host-identity is also skipped by
+# the NetworkManager dispatcher script.
+while IFS= read -r prefix; do
+    sample="${prefix}"
+    [ "${prefix}" = "lo" ] || sample="${prefix}0"
+    assert_nm_skips "${sample}" "up"
+done < <(python3 - "${HOST_IDENTITY}" <<'EOF'
+import ast, sys
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), filename=sys.argv[1])
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == "EXCLUDED_IFACE_PREFIXES":
+                for item in ast.literal_eval(node.value):
+                    print(item)
+                raise SystemExit(0)
+raise SystemExit("EXCLUDED_IFACE_PREFIXES not found")
+EOF
+)
 
 echo "PASS: openbao certificate installer and unenroll tests"
