@@ -16,7 +16,7 @@ This project builds upon bootc-compatible base images to create customized, immu
   - Cockpit plugins for a remote cockpit-ws instance
   - Backup tools (Restic, Databasus, rclone, rsync)
   - QEMU guest agent for virtualization
-  - Firewall and security tools
+  - Firewall and security tools, including the host-native `firewalld-dbus-rest` mTLS API (OpenBao PKI certificates; dormant until enrolled)
 
 ### 2. HCI Variant (`hci.Containerfile`)
 - **Purpose**: Hyperconverged Infrastructure
@@ -223,6 +223,8 @@ bootc container lint
 ### Enabled Services
 - `qemu-guest-agent`: VM integration
 - `tailscaled`: VPN mesh networking
+- `firewalld`: host firewall
+- `firewalld-dbus-rest`: host-native mTLS firewalld REST API (skipped until the `firewalld-rest` OpenBao service instance is enrolled; see [docs/openbao-agent.md](docs/openbao-agent.md))
 
 ### Installed Clients (disabled by default)
 - `cloudflare-warp`: WARP client (`warp-cli`, `warp-svc`). Enable with

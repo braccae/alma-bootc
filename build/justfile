@@ -550,6 +550,50 @@ install-openbao:
         chcon -R -t container_file_t /var/lib/openbao/container-trust
     fi
 
+# Install firewalld-dbus-rest from the pinned GitHub release for the target arch
+[group('alma-base')]
+install-firewalld-rest arch="amd64":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Pinned release: braccae/firewalld-rest v0.1.0. The checksums are the
+    # release SHA256SUMS values for the static Linux binaries.
+    VERSION="0.1.0"
+    case "{{arch}}" in
+        amd64)
+            ASSET_ARCH="x86_64"
+            SHA256="2b0cdf5c3d35f234901c7a464cefdb657129a353e662c624af8d2be90a172c99"
+            ;;
+        arm64)
+            ASSET_ARCH="aarch64"
+            SHA256="a20bccbfc6a9e51494ffab25929c5f800a482ba082669f251fa3224e3f75b837"
+            ;;
+        *)
+            echo "ERROR: unsupported TARGETARCH for firewalld-rest: {{arch}}" >&2
+            exit 1
+            ;;
+    esac
+
+    URL="https://github.com/braccae/firewalld-rest/releases/download/v${VERSION}/firewalld-dbus-rest-linux-${ASSET_ARCH}"
+    TMPDIR="$(mktemp -d)"
+    trap 'rm -rf "$TMPDIR"' EXIT
+
+    curl -fsSL --retry 3 --retry-delay 2 "${URL}" -o "${TMPDIR}/firewalld-dbus-rest"
+    echo "${SHA256}  ${TMPDIR}/firewalld-dbus-rest" | sha256sum -c -
+    install -d -m 0755 /usr/local/bin
+    install -m 0755 "${TMPDIR}/firewalld-dbus-rest" /usr/local/bin/firewalld-dbus-rest
+    restorecon /usr/local/bin/firewalld-dbus-rest 2>/dev/null || true
+
+    # Prove the binary runs when building natively (CI builds each arch on its
+    # own runner; cross-arch container builds without binfmt can still package).
+    case "{{arch}}" in
+        amd64) HOST_ARCH="x86_64" ;;
+        arm64) HOST_ARCH="aarch64" ;;
+    esac
+    if [ "$(uname -m)" = "${HOST_ARCH}" ]; then
+        /usr/local/bin/firewalld-dbus-rest --version
+    fi
+
 # Install Cloudflare WARP client (skipping weak GUI deps) and configure warp-svc enablement
 [group('alma-base')]
 install-cloudflare-warp enable="false":

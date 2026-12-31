@@ -1,0 +1,60 @@
+[Unit]
+Description=firewalld D-Bus REST API (mTLS)
+Documentation=https://github.com/braccae/firewalld-rest
+Wants=network-online.target
+After=network-online.target dbus.service firewalld.service openbao-cert-install@host.service
+Requires=dbus.service
+
+# Certificate/key are installed by the built-in OpenBao service instance
+# "firewalld-rest"; the client CA is the offline root anchor installed by the
+# host OpenBao instance. Without enrollment the unit is skipped cleanly.
+ConditionPathExists=/etc/pki/tls/certs/firewalld-rest.crt
+ConditionPathExists=/etc/pki/tls/private/firewalld-rest.key
+ConditionPathExists=/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem
+
+[Service]
+Type=simple
+User=fwrest
+Group=fwrest
+StateDirectory=fwrest
+StateDirectoryMode=0750
+
+ExecStart=/usr/local/bin/firewalld-dbus-rest \
+    --host 0.0.0.0 \
+    --port 8443 \
+    --tls-cert /etc/pki/tls/certs/firewalld-rest.crt \
+    --tls-key /etc/pki/tls/private/firewalld-rest.key \
+    --tls-client-ca /etc/pki/ca-trust/source/anchors/openbao-root-ca.pem \
+    --mtls-allowed-clients network-tools-mcp.mesh.homelabb.cc \
+    --allowed-zones public,internal,dmz,trusted \
+    --protected-ports 22/tcp,8443/tcp \
+    --default-timeout 300 \
+    --max-timeout 86400 \
+    --dbus-timeout 5s
+# SIGHUP reloads the server cert/key and client CA bundle from disk for
+# OpenBao PKI certificate rotation.
+ExecReload=/bin/kill -HUP $MAINPID
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

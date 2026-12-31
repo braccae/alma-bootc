@@ -184,6 +184,81 @@ optional explicit SELinux types, optional expected SANs, and reload command.
 The agent cannot modify the install spec. The installer skips cleanly when the
 instance is not enrolled or nothing is staged.
 
+## Built-in `firewalld-rest` instance
+
+The base image ships a built-in per-service OpenBao instance named
+`firewalld-rest` for the host-native `firewalld-dbus-rest` mTLS API daemon. The
+daemon runs as `fwrest` (UID/GID `2150`) and is enabled at the `multi-user`
+target, but `firewalld-dbus-rest.service` has `ConditionPathExists=` gates for
+its server certificate, key, and the host root trust anchor so unenrolled
+hosts skip the unit cleanly.
+
+Image-side files:
+
+| Path | Purpose |
+| :--- | :--- |
+| `/usr/local/bin/firewalld-dbus-rest` | Static daemon binary (pinned GitHub release, SHA256-verified at build time) |
+| `/usr/lib/systemd/system/firewalld-dbus-rest.service` | Hardened daemon unit; listens on `0.0.0.0:8443` with mTLS only |
+| `/usr/share/polkit-1/rules.d/50-fwrest-firewalld.rules` | Grants only `fwrest` the firewalld D-Bus actions the API needs |
+| `/usr/lib/sysusers.d/firewalld-rest.conf` | `fwrest` service account |
+| `/usr/share/openbao-agent/firewalld-rest-agent.hcl.in` | Agent template requesting a per-host server certificate from the service PKI role |
+| `/usr/share/openbao-agent/firewalld-rest-install.conf.in` | Install spec template for `/etc/pki/tls/{certs,private}/firewalld-rest.*` |
+| `/usr/sbin/openbao-enroll-firewalld-rest` | In-image enrollment command |
+
+The service certificate is installed at
+`/etc/pki/tls/certs/firewalld-rest.crt` and its key at
+`/etc/pki/tls/private/firewalld-rest.key` (root:fwrest, `0644`/`0640`). The
+daemon verifies client certificates against
+`/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem` (the host trust anchor)
+and requires the client cert CommonName/DNS SAN/URI SAN to match
+`--mtls-allowed-clients` (default `network-tools-mcp.mesh.homelabb.cc`; use a
+unit drop-in to change it). Clients must send their intermediate chain to that
+root; the OpenBao client role for `network-tools-mcp` must use
+`client_flag=true`, `server_flag=false`.
+
+OpenBao server prerequisites:
+
+- A per-service AppRole policy allowing only `update` on
+  `pki-service/issue/firewalld-rest` (or the configured mount/role).
+- A server PKI role `firewalld-rest` on `pki-service` with
+  `server_flag=true`, `client_flag=false`, and `allowed_domains`/`allow_ip_sans`
+  matching the host identity SANs from `/run/openbao-agent/host/identity.json`
+  (`fqdn`, `dns_names`, and non-loopback global IPs).
+- A separate client PKI role for the `network-tools-mcp` client certificate;
+  do not reuse the server role or key.
+
+Enroll after the host itself has been enrolled (`openbao-enroll-host` installs
+the root anchor required by the service installer):
+
+```bash
+sudo openbao-enroll-firewalld-rest \
+  --address https://openbao.example.internal:8200 \
+  --role-id-file /path/to/firewalld-rest-role-id \
+  --secret-id-file /path/to/firewalld-rest-secret-id \
+  --bootstrap-ca /path/to/openbao-endpoint-ca.pem
+```
+
+Defaults are `--pki-mount pki-service` and `--pki-role firewalld-rest`; use
+`--pki-mount`, `--pki-role`, `--server-name`, or `--no-start` as needed. The
+command derives `expected_dns` from the host identity JSON, writes the agent
+config and root-owned install spec, creates the state/staging directories,
+normalizes ownership (`openbao-agent-firewalld-rest`), and enables/restarts
+the agent, cert-install path, and daemon units. Verify with
+`sudo openbao-agent-status firewalld-rest` and
+`systemctl status firewalld-dbus-rest.service`.
+
+On issuance/renewal the agent writes staged PEMs under
+`/var/lib/openbao/firewalld-rest/staging`; `openbao-cert-install@firewalld-rest`
+validates the chain/key and expected DNS SANs, atomically installs the pair,
+and runs `systemctl reload-or-restart firewalld-dbus-rest.service` (starting it
+on first install, SIGHUP reloading cert/key/client CA afterwards). A reload
+failure restores the previous pair. `openbao-unenroll-host` intentionally
+leaves per-service certificates in place.
+
+Note that the API listens on all interfaces on port 8443; restrict ingress in
+firewalld to the `network-tools-mcp` host (and keep the mesh interface out of
+accept-all zones such as `trusted`).
+
 ## Container trust
 
 `/etc/containers/containers.conf.d/15-ca-trust.conf` adds a container-labelled

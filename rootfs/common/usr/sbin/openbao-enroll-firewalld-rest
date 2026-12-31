@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Enroll the built-in firewalld-rest OpenBao Agent service instance."""
+import argparse
+import grp
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import tempfile
+
+CONFIG_ROOT = os.environ.get("OPENBAO_CONFIG_ROOT", "/etc/openbao-agent")
+STATE_ROOT = os.environ.get("OPENBAO_STATE_ROOT", "/var/lib/openbao")
+IDENTITY_FILE = os.environ.get(
+    "OPENBAO_IDENTITY_FILE", "/run/openbao-agent/host/identity.json"
+)
+IDENTITY_HELPER = os.environ.get(
+    "OPENBAO_HOST_IDENTITY_BIN", "/usr/libexec/openbao/host-identity"
+)
+AGENT_TEMPLATE = os.environ.get(
+    "OPENBAO_FIREWALLD_REST_AGENT_TEMPLATE",
+    "/usr/share/openbao-agent/firewalld-rest-agent.hcl.in",
+)
+INSTALL_TEMPLATE = os.environ.get(
+    "OPENBAO_FIREWALLD_REST_INSTALL_TEMPLATE",
+    "/usr/share/openbao-agent/firewalld-rest-install.conf.in",
+)
+TRUST_ANCHOR = os.environ.get(
+    "OPENBAO_TRUST_ANCHOR",
+    "/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem",
+)
+
+INSTANCE = "firewalld-rest"
+AGENT_USER = "openbao-agent-firewalld-rest"
+SERVICE_USER = "fwrest"
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+DNS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def die(message: str) -> None:
+    print(f"openbao-enroll-firewalld-rest: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def run(command: list) -> None:
+    result = subprocess.run(command)
+    if result.returncode != 0:
+        die(f"command failed ({result.returncode}): {' '.join(command)}")
+
+
+def write_atomic(path: str, data: bytes, mode: int, uid: int, gid: int) -> None:
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o755, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".openbao-enroll.", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chown(tmp, uid, gid)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def read_nonempty(path: str, label: str) -> bytes:
+    if not os.path.isfile(path):
+        die(f"{label} file does not exist: {path}")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if not data.strip():
+        die(f"{label} file is empty: {path}")
+    return data
+
+
+def validate_name(value: str, label: str) -> str:
+    if not NAME_RE.match(value):
+        die(f"invalid {label}: {value}")
+    return value
+
+
+def hcl_string(value: str) -> str:
+    return json.dumps(value)
+
+
+def ensure_service_users() -> tuple:
+    for label, user_name, group_name in (
+        ("firewalld-rest service", SERVICE_USER, SERVICE_USER),
+        ("OpenBao agent", AGENT_USER, AGENT_USER),
+    ):
+        try:
+            pwd.getpwnam(user_name)
+            grp.getgrnam(group_name)
+        except KeyError:
+            run(["systemd-sysusers"])
+            try:
+                pwd.getpwnam(user_name)
+                grp.getgrnam(group_name)
+            except KeyError:
+                die(
+                    f"{label} user/group {user_name} does not exist and "
+                    "systemd-sysusers did not create it"
+                )
+    pw = pwd.getpwnam(AGENT_USER)
+    group = grp.getgrnam(AGENT_USER)
+    return pw.pw_uid, group.gr_gid
+
+
+def ensure_host_identity() -> tuple:
+    if not os.path.isfile(IDENTITY_FILE):
+        if not os.path.isfile(IDENTITY_HELPER):
+            die(f"host identity helper is missing: {IDENTITY_HELPER}")
+        run([IDENTITY_HELPER])
+    if not os.path.isfile(IDENTITY_FILE):
+        die(f"host identity file is missing: {IDENTITY_FILE}")
+
+    try:
+        with open(IDENTITY_FILE, "r", encoding="utf-8") as fh:
+            identity = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"cannot read host identity file {IDENTITY_FILE}: {exc}")
+    if not isinstance(identity, dict):
+        die(f"host identity file {IDENTITY_FILE} must contain a JSON object")
+
+    dns_names = identity.get("dns_names")
+    if not isinstance(dns_names, list) or not dns_names:
+        fallback = [identity.get("fqdn"), identity.get("short_name")]
+        dns_names = [value for value in fallback if value]
+    clean_dns = []
+    for value in dns_names:
+        if not isinstance(value, str):
+            die(f"host identity contains a non-string DNS name: {value!r}")
+        name = value.strip().rstrip(".")
+        if not name or not DNS_RE.match(name):
+            die(f"host identity contains an invalid DNS name: {value!r}")
+        if name not in clean_dns:
+            clean_dns.append(name)
+    if not clean_dns:
+        die(f"host identity file {IDENTITY_FILE} has no usable DNS names")
+
+    dns_arg = ",".join(clean_dns)
+    if any(separator in dns_arg for separator in ("\n", "\r")):
+        die("host identity DNS names contain control characters")
+    return identity, dns_arg
+
+
+def ensure_trust_anchor() -> None:
+    if not os.path.isfile(TRUST_ANCHOR) or os.path.islink(TRUST_ANCHOR):
+        die(
+            "OpenBao root trust anchor is missing "
+            f"({TRUST_ANCHOR}); enroll the host first with openbao-enroll-host"
+        )
+    check = subprocess.run(
+        ["openssl", "x509", "-in", TRUST_ANCHOR, "-noout"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if check.returncode != 0:
+        die(f"OpenBao root trust anchor is not a valid PEM certificate: {TRUST_ANCHOR}")
+
+
+def render_template(path: str, replacements: dict, label: str) -> str:
+    if not os.path.isfile(path):
+        die(f"missing {label} template: {path}")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+    except OSError as exc:
+        die(f"cannot read {label} template {path}: {exc}")
+    for needle, value in replacements.items():
+        content = content.replace(needle, value)
+    if "@@" in content:
+        die(f"{label} template contains unresolved placeholders: {path}")
+    return content
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Enroll the built-in firewalld-rest service with OpenBao."
+    )
+    parser.add_argument(
+        "--address", required=True, help="OpenBao URL, e.g. https://openbao.example:8200"
+    )
+    parser.add_argument("--role-id-file", required=True, help="File containing the AppRole role ID")
+    parser.add_argument("--secret-id-file", required=True, help="File containing the AppRole secret ID")
+    parser.add_argument("--bootstrap-ca", help="PEM file trusted to verify the OpenBao HTTPS endpoint")
+    parser.add_argument("--server-name", help="TLS SNI/server name for the OpenBao endpoint")
+    parser.add_argument(
+        "--pki-mount", default="pki-service", help="Service PKI mount (default: pki-service)"
+    )
+    parser.add_argument(
+        "--pki-role", default="firewalld-rest", help="Service PKI role (default: firewalld-rest)"
+    )
+    parser.add_argument(
+        "--no-start",
+        action="store_true",
+        help="Write enrollment files only; do not enable or restart units",
+    )
+    args = parser.parse_args()
+
+    if os.geteuid() != 0:
+        die("must be run as root")
+    if not re.match(r"^https?://", args.address):
+        die("--address must start with http:// or https://")
+
+    pki_mount = validate_name(args.pki_mount, "PKI mount")
+    pki_role = validate_name(args.pki_role, "PKI role")
+    pki_issue_path = f"{pki_mount}/issue/{pki_role}"
+
+    _, expected_dns = ensure_host_identity()
+    ensure_trust_anchor()
+    agent_uid, agent_gid = ensure_service_users()
+
+    role_id = read_nonempty(args.role_id_file, "role ID")
+    secret_id = read_nonempty(args.secret_id_file, "secret ID")
+
+    bootstrap = None
+    if args.bootstrap_ca:
+        bootstrap = read_nonempty(args.bootstrap_ca, "bootstrap CA")
+        check = subprocess.run(
+            ["openssl", "x509", "-in", args.bootstrap_ca, "-noout"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if check.returncode != 0:
+            die(f"bootstrap CA is not a valid PEM certificate: {args.bootstrap_ca}")
+
+    tls_lines = []
+    if bootstrap is not None:
+        tls_lines.append(
+            '  ca_cert = "/etc/openbao-agent/firewalld-rest/bootstrap-ca.pem"'
+        )
+    if args.server_name:
+        tls_lines.append(f"  tls_server_name = {hcl_string(args.server_name)}")
+    tls_block = "\n".join(tls_lines)
+
+    agent_config = render_template(
+        AGENT_TEMPLATE,
+        {
+            "@@ADDRESS@@": hcl_string(args.address),
+            "@@VAULT_TLS@@": tls_block,
+            "@@PKI_ISSUE_PATH@@": pki_issue_path,
+        },
+        "firewalld-rest agent",
+    )
+    install_config = render_template(
+        INSTALL_TEMPLATE,
+        {"@@EXPECTED_DNS@@": expected_dns},
+        "firewalld-rest install",
+    )
+
+    state_root = STATE_ROOT
+    config_root = CONFIG_ROOT
+    state_dir = os.path.join(state_root, INSTANCE)
+    staging_dir = os.path.join(state_dir, "staging")
+    config_dir = os.path.join(config_root, INSTANCE)
+
+    os.makedirs(state_root, mode=0o711, exist_ok=True)
+    os.chown(state_root, 0, 0)
+    os.chmod(state_root, 0o711)
+    os.makedirs(state_dir, mode=0o750, exist_ok=True)
+    os.chown(state_dir, 0, agent_gid)
+    os.chmod(state_dir, 0o750)
+    os.makedirs(staging_dir, mode=0o700, exist_ok=True)
+    os.chown(staging_dir, agent_uid, agent_gid)
+    os.chmod(staging_dir, 0o700)
+    os.makedirs(config_dir, mode=0o755, exist_ok=True)
+    os.chown(config_dir, 0, 0)
+    os.chmod(config_dir, 0o755)
+
+    write_atomic(os.path.join(state_dir, "role-id"), role_id.strip() + b"\n", 0o640, 0, agent_gid)
+    write_atomic(os.path.join(state_dir, "secret-id"), secret_id.strip() + b"\n", 0o640, 0, agent_gid)
+
+    bootstrap_path = os.path.join(config_dir, "bootstrap-ca.pem")
+    if bootstrap is not None:
+        write_atomic(bootstrap_path, bootstrap, 0o640, 0, agent_gid)
+    elif os.path.exists(bootstrap_path):
+        os.unlink(bootstrap_path)
+
+    write_atomic(
+        os.path.join(config_dir, "agent.hcl"),
+        agent_config.encode("utf-8"),
+        0o640,
+        0,
+        agent_gid,
+    )
+    write_atomic(
+        os.path.join(config_dir, "install.conf"),
+        install_config.encode("utf-8"),
+        0o640,
+        0,
+        0,
+    )
+
+    print(
+        f"Wrote firewalld-rest agent configuration for role {pki_role} "
+        f"({pki_issue_path})."
+    )
+    print(f"Expected server certificate DNS names: {expected_dns}")
+
+    if not args.no_start:
+        run(["systemctl", "daemon-reload"])
+        run(
+            [
+                "systemctl",
+                "enable",
+                "openbao-agent@firewalld-rest.service",
+                "openbao-cert-install@firewalld-rest.service",
+                "openbao-cert-install@firewalld-rest.path",
+                "firewalld-dbus-rest.service",
+            ]
+        )
+        run(["systemctl", "restart", "openbao-agent@firewalld-rest.service"])
+        run(["systemctl", "restart", "openbao-cert-install@firewalld-rest.path"])
+        print(
+            "firewalld-rest OpenBao agent enabled and started. "
+            "Check with: openbao-agent-status firewalld-rest"
+        )
+
+
+if __name__ == "__main__":
+    main()
