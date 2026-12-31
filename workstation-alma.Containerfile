@@ -36,9 +36,11 @@ RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile install-workstation-acpi-touchscreen /tmp/acpi-touchscreen "${TARGETARCH}" && \
     just -f /tmp/build.justfile cleanup-dnf
 
-# --- Final configuration, factory /etc snapshot, and bootc lint -------------
+# --- Final configuration, hwdb rebuild, factory /etc snapshot, and bootc lint
 RUN --mount=type=bind,source=build/justfile,target=/tmp/build.justfile \
     just -f /tmp/build.justfile configure-alma-workstation && \
+    rm -f /etc/udev/hwdb.bin && \
+    systemd-hwdb --usr --strict update && \
     just -f /tmp/build.justfile snapshot-factory-etc && \
     bootc container lint
 

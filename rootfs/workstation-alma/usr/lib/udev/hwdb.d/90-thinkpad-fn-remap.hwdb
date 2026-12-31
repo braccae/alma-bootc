@@ -1,0 +1,7 @@
+# ThinkPad Extra Buttons (thinkpad_acpi) Fn-row remapping for KDE Plasma.
+# Remaps Fn+F10 (KEY_SELECTIVE_SCREENSHOT, translated scancode 0x46) -> KEY_F14
+# and Fn+F11 (KEY_LINK_PHONE, sparse-keymap scancode 0x1320) -> KEY_F15 so
+# Plasma can bind them cleanly without interfering with other Fn-row keys.
+evdev:name:ThinkPad Extra Buttons:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn*:*
+ KEYBOARD_KEY_46=f14
+ KEYBOARD_KEY_1320=f15
