@@ -556,17 +556,17 @@ install-firewalld-rest arch="amd64":
     #!/usr/bin/env bash
     set -euo pipefail
 
-    # Pinned release: braccae/firewalld-rest v0.1.0. The checksums are the
+    # Pinned release: braccae/firewalld-rest v0.1.1. The checksums are the
     # release SHA256SUMS values for the static Linux binaries.
-    VERSION="0.1.0"
+    VERSION="0.1.1"
     case "{{arch}}" in
         amd64)
             ASSET_ARCH="x86_64"
-            SHA256="2b0cdf5c3d35f234901c7a464cefdb657129a353e662c624af8d2be90a172c99"
+            SHA256="236273b2fd965416a53a4aa41850056d1014fc607a0bbc7874cee887dfb85886"
             ;;
         arm64)
             ASSET_ARCH="aarch64"
-            SHA256="a20bccbfc6a9e51494ffab25929c5f800a482ba082669f251fa3224e3f75b837"
+            SHA256="dba94bf8b788d3957f4eb0a3c936462d9fd77557f5d7a846fe1c4a31af9ce8ec"
             ;;
         *)
             echo "ERROR: unsupported TARGETARCH for firewalld-rest: {{arch}}" >&2
