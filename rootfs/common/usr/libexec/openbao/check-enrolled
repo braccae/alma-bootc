@@ -12,6 +12,10 @@ config="/etc/openbao-agent/${instance}/agent.hcl"
 state="/var/lib/openbao/${instance}"
 
 [ -r "$config" ] || exit 1
-[ -r "${state}/role-id" ] || exit 1
-[ -r "${state}/secret-id" ] || exit 1
-exit 0
+if [ -r "${state}/role-id" ] && [ -r "${state}/secret-id" ]; then
+    exit 0
+fi
+if [ -r "${state}/client.crt" ] && [ -r "${state}/client.key" ]; then
+    exit 0
+fi
+exit 1

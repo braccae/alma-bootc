@@ -301,4 +301,30 @@ raise SystemExit("EXCLUDED_IFACE_PREFIXES not found")
 EOF
 )
 
+# --- dual-mode mTLS client certificate rotation & unit checks ---------------
+ROTATE_CLIENT="${REPO_ROOT}/rootfs/common/usr/libexec/openbao/rotate-client-cert"
+AGENT_SERVICE="${REPO_ROOT}/rootfs/common/usr/lib/systemd/system/openbao-agent@.service"
+grep -q 'ReadWritePaths=.*/var/lib/openbao/%i' "${AGENT_SERVICE}"
+
+mkdir -p "${OPENBAO_STATE_ROOT}/host/staging"
+cp "${TEST_ROOT}/leaf.pem" "${OPENBAO_STATE_ROOT}/host/staging/client.crt"
+cp "${TEST_ROOT}/leaf.key" "${OPENBAO_STATE_ROOT}/host/staging/client.key"
+cp "${TEST_ROOT}/inter.pem" "${OPENBAO_STATE_ROOT}/host/staging/client-ca-chain.pem"
+"${ROTATE_CLIENT}" host
+[ -f "${OPENBAO_STATE_ROOT}/host/client.crt" ]
+[ -f "${OPENBAO_STATE_ROOT}/host/client.key" ]
+[ "$(stat -c '%a' "${OPENBAO_STATE_ROOT}/host/client.crt")" = "600" ]
+[ "$(stat -c '%a' "${OPENBAO_STATE_ROOT}/host/client.key")" = "600" ]
+cmp "${OPENBAO_STATE_ROOT}/host/client.key" "${TEST_ROOT}/leaf.key"
+# Combined bundle includes both leaf and chain.
+[ "$(grep -c 'BEGIN CERTIFICATE' "${OPENBAO_STATE_ROOT}/host/client.crt")" -eq 2 ]
+
+# A mismatched staged client key must fail without replacing the existing pair.
+cp "${TEST_ROOT}/badleaf.key" "${OPENBAO_STATE_ROOT}/host/staging/client.key"
+if "${ROTATE_CLIENT}" host >/dev/null 2>&1; then
+    echo "expected mismatched client cert/key rotation to fail" >&2
+    exit 1
+fi
+cmp "${OPENBAO_STATE_ROOT}/host/client.key" "${TEST_ROOT}/leaf.key"
+
 echo "PASS: openbao certificate installer and unenroll tests"

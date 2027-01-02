@@ -8,13 +8,7 @@ vault {
 }
 
 auto_auth {
-  method "approle" {
-    config = {
-      role_id_file_path = "/var/lib/openbao/host/role-id"
-      secret_id_file_path = "/var/lib/openbao/host/secret-id"
-      remove_secret_id_file_after_reading = false
-    }
-  }
+@@AUTO_AUTH_METHOD@@
 }
 
 template_config {
@@ -61,3 +55,4 @@ EOT
   perms = "0600"
   error_on_missing_key = true
 }
+@@CLIENT_CERT_TEMPLATE@@
