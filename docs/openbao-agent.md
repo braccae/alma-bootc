@@ -31,8 +31,10 @@ Instance name: `host`.
 | `/etc/openbao-agent/host/bootstrap-ca.pem` | Optional CA used only to verify OpenBao's HTTPS endpoint |
 | `/etc/openbao-agent/host/identity.override.json` | Optional hostname/SAN override |
 | `/etc/openbao-agent/host/install.conf` | Optional `reload_command=` for the host certificate consumer |
-| `/var/lib/openbao/host/role-id` | AppRole role ID, normalized to `0640 root:openbao-agent-host` |
-| `/var/lib/openbao/host/secret-id` | AppRole secret ID, normalized to `0640 root:openbao-agent-host` |
+| `/var/lib/openbao/host/role-id` | AppRole role ID (`approle` mode), normalized to `0640 root:openbao-agent-host` |
+| `/var/lib/openbao/host/secret-id` | AppRole secret ID (`approle` mode), normalized to `0640 root:openbao-agent-host` |
+| `/var/lib/openbao/host/client.crt` | Dedicated mTLS client certificate (`cert` mode), `0600 openbao-agent-host:openbao-agent-host` |
+| `/var/lib/openbao/host/client.key` | Dedicated mTLS client private key (`cert` mode), `0600 openbao-agent-host:openbao-agent-host` |
 | `/var/lib/openbao/host/staging/` | Agent-owned (`0700`) staging directory |
 | `/run/openbao-agent/host/identity.json` | Generated host identity (`fqdn`, `short_name`, `dns_names`, `ips`) |
 | `/etc/pki/ca-trust/source/anchors/openbao-root-ca.pem` | Installed offline root trust anchor |
@@ -89,16 +91,67 @@ The generated host template reads:
 and requests the leaf from `pki-host/issue/host-<hostname>` using the names in
 `/run/openbao-agent/host/identity.json`.
 
+## Dual-mode authentication (AppRole and dedicated mTLS)
+
+`openbao-agent@host.service` supports both authentication methods:
+
+- **`approle` (default)**: existing hosts with `/var/lib/openbao/host/role-id`
+  and `secret-id` continue working unchanged. The state directory remains
+  `0750 root:openbao-agent-host` and the credential files remain
+  `0640 root:openbao-agent-host`.
+- **`cert` (`auth/cert` mTLS)**: hosts enrolled with a dedicated
+  client-auth-only certificate at `/var/lib/openbao/host/client.crt` and
+  `/var/lib/openbao/host/client.key` (`0600 openbao-agent-host:openbao-agent-host`).
+  The state directory is owned by `openbao-agent-host:openbao-agent-host`
+  (`0700`) so the agent can atomically rotate its own client certificate and
+  key via `/usr/libexec/openbao/rotate-client-cert`.
+
+The agent's mTLS client certificate is strictly separate from both:
+- the host TLS certificate (`/etc/pki/tls/private/host.key`, kept `0600 root:root`), and
+- the `firewalld-rest` `pki-service` server certificate.
+
+In `cert` mode, `agent.hcl` configures:
+- `auto_auth { method "cert" { mount_path = "auth/cert" config = { name = ..., client_cert = ..., client_key = ..., reload = true } } }`
+- a `template {}` block using `pkiCert` with a default `504h` (21d) TTL
+  (`pkiCert` renews at ~2/3 elapsed TTL, giving a >=7d renewal buffer) that
+  writes to `/var/lib/openbao/host/staging/client.{crt,key}` and invokes
+  `/usr/libexec/openbao/rotate-client-cert host` to validate the keypair and
+  atomically replace `/var/lib/openbao/host/client.{crt,key}`.
+- `client-bundle.pem` is staged separately from `bundle.pem`, so client-cert
+  renewal does not trigger `openbao-cert-install@host.path`.
+
+`check-enrolled` succeeds if either `(role-id + secret-id)` or
+`(client.crt + client.key)` exist alongside `agent.hcl`.
+
 ## Host enrollment
 
-Ansible may write `agent.hcl`, `role-id`, and `secret-id` directly at the paths
-above, or an operator can use the in-image enrollment command:
+Ansible may write `agent.hcl` and credentials directly at the paths above, or
+an operator can use the in-image enrollment command.
+
+AppRole mode (default):
 
 ```bash
 sudo openbao-enroll-host \
   --address https://openbao.example.internal:8200 \
+  --auth-method approle \
   --role-id-file /path/to/role-id \
   --secret-id-file /path/to/secret-id \
+  --bootstrap-ca /path/to/openbao-endpoint-ca.pem
+```
+
+Dedicated mTLS (`auth/cert`) mode:
+
+```bash
+sudo openbao-enroll-host \
+  --address https://openbao.example.internal:8200 \
+  --auth-method cert \
+  --client-cert-file /path/to/client.crt \
+  --client-key-file /path/to/client.key \
+  --auth-mount auth/cert \
+  --cert-role openbao-agent-the-freezer \
+  --client-pki-mount pki-client \
+  --client-pki-role openbao-agent-the-freezer \
+  --client-cert-ttl 504h \
   --bootstrap-ca /path/to/openbao-endpoint-ca.pem
 ```
 

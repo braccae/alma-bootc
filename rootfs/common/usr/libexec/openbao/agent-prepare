@@ -1,7 +1,9 @@
 #!/bin/sh
 # Root ExecStartPre for openbao-agent@<instance>.service.
 # Prepares the state directory and staging area without letting systemd
-# recursively chown the root-owned AppRole credential files.
+# recursively chown root-owned AppRole credential files. In mTLS cert mode,
+# the state directory is owned by the agent user so it can atomically rotate
+# its own client.crt and client.key.
 set -eu
 
 instance="${1:?instance required}"
@@ -20,9 +22,19 @@ id "$user" >/dev/null 2>&1 || {
     exit 1
 }
 
+cert_mode=0
+if [ -f "${state}/client.crt" ] && [ -f "${state}/client.key" ]; then
+    cert_mode=1
+fi
+
 mkdir -p "$staging"
-chown root:"$user" "$state"
-chmod 0750 "$state"
+if [ "$cert_mode" -eq 1 ]; then
+    chown "$user":"$user" "$state"
+    chmod 0700 "$state"
+else
+    chown root:"$user" "$state"
+    chmod 0750 "$state"
+fi
 chown -R "$user":"$user" "$staging"
 chmod 0700 "$staging"
 
@@ -31,6 +43,22 @@ for file in role-id secret-id; do
     if [ -f "$path" ]; then
         chown root:"$user" "$path"
         chmod 0640 "$path"
+    fi
+done
+
+selinux_enabled=0
+if command -v getenforce >/dev/null 2>&1 && [ "$(getenforce 2>/dev/null || true)" != "Disabled" ]; then
+    selinux_enabled=1
+fi
+
+for file in client.crt client.key; do
+    path="${state}/${file}"
+    if [ -f "$path" ]; then
+        chown "$user":"$user" "$path"
+        chmod 0600 "$path"
+        if [ "$selinux_enabled" -eq 1 ] && command -v restorecon >/dev/null 2>&1; then
+            restorecon -F -- "$path" >/dev/null 2>&1 || true
+        fi
     fi
 done
 

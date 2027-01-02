@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enroll this host with OpenBao using AppRole credentials supplied by an operator."""
+"""Enroll this host with OpenBao using AppRole or dedicated mTLS cert credentials."""
 import argparse
 import grp
 import json
@@ -24,6 +24,7 @@ TEMPLATE = os.environ.get(
 HOST_USER = os.environ.get("OPENBAO_HOST_USER", "openbao-agent-host")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+TTL_RE = re.compile(r"^[0-9]+[hms]$")
 
 
 def die(message: str) -> None:
@@ -80,7 +81,7 @@ def ensure_host_user() -> tuple:
     return pw.pw_uid, group.gr_gid
 
 
-def ensure_host_identity() -> str:
+def ensure_host_identity() -> dict:
     run([IDENTITY_HELPER])
     if not os.path.isfile(IDENTITY_FILE):
         die(f"identity helper did not create {IDENTITY_FILE}")
@@ -92,13 +93,49 @@ def ensure_host_identity() -> str:
     value = identity.get("short_name") or identity.get("fqdn", "").split(".")[0]
     if not value:
         die(f"cannot determine host short name from {IDENTITY_FILE}")
-    return str(value)
+    return identity
 
 
 def validate_name(value: str, label: str) -> str:
     if not NAME_RE.match(value):
         die(f"invalid {label}: {value}")
     return value
+
+
+def validate_client_cert_key(cert_path: str, key_path: str) -> None:
+    cert_check = subprocess.run(
+        ["openssl", "x509", "-in", cert_path, "-noout"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if cert_check.returncode != 0:
+        die(f"client certificate is not a valid PEM certificate: {cert_path}")
+
+    key_check = subprocess.run(
+        ["openssl", "pkey", "-in", key_path, "-pubout", "-passin", "pass:"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if key_check.returncode != 0:
+        die(f"client key is not a valid private key: {key_path}")
+
+    cert_pub = subprocess.run(
+        ["openssl", "x509", "-in", cert_path, "-noout", "-pubkey"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if cert_pub.returncode != 0 or cert_pub.stdout != key_check.stdout:
+        die("client certificate and private key do not match")
+
+    expiry_check = subprocess.run(
+        ["openssl", "x509", "-in", cert_path, "-noout", "-checkend", "0"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if expiry_check.returncode != 0:
+        die(f"client certificate is expired: {cert_path}")
 
 
 def hcl_string(value: str) -> str:
@@ -110,8 +147,43 @@ def main() -> None:
         description="Enroll this bootc host with OpenBao and enable the host agent."
     )
     parser.add_argument("--address", required=True, help="OpenBao URL, e.g. https://openbao.example:8200")
-    parser.add_argument("--role-id-file", required=True, help="File containing the AppRole role ID")
-    parser.add_argument("--secret-id-file", required=True, help="File containing the AppRole secret ID")
+    parser.add_argument(
+        "--auth-method",
+        choices=("approle", "cert"),
+        default="approle",
+        help="OpenBao agent authentication method (default: approle)",
+    )
+    parser.add_argument("--role-id-file", help="File containing the AppRole role ID (approle mode)")
+    parser.add_argument("--secret-id-file", help="File containing the AppRole secret ID (approle mode)")
+    parser.add_argument("--client-cert-file", help="PEM client certificate for auth/cert (cert mode)")
+    parser.add_argument("--client-key-file", help="PEM client private key for auth/cert (cert mode)")
+    parser.add_argument(
+        "--auth-mount",
+        default="auth/cert",
+        help="OpenBao cert auth mount path (default: auth/cert)",
+    )
+    parser.add_argument(
+        "--cert-role",
+        help="OpenBao auth/cert role name (default: openbao-agent-<short hostname>)",
+    )
+    parser.add_argument(
+        "--client-pki-mount",
+        default="pki-client",
+        help="PKI mount for renewing the agent client cert (default: pki-client)",
+    )
+    parser.add_argument(
+        "--client-pki-role",
+        help="PKI role for renewing the agent client cert (default: openbao-agent-<short hostname>)",
+    )
+    parser.add_argument(
+        "--client-cn",
+        help="Common name for renewing the agent client cert (default: host FQDN)",
+    )
+    parser.add_argument(
+        "--client-cert-ttl",
+        default="504h",
+        help="TTL for agent client cert renewal (default: 504h = 21d; pkiCert renews at ~2/3 TTL)",
+    )
     parser.add_argument("--bootstrap-ca", help="PEM file trusted to verify the OpenBao HTTPS endpoint")
     parser.add_argument("--server-name", help="TLS SNI/server name for the OpenBao endpoint")
     parser.add_argument("--pki-mount", default="pki-host", help="Host PKI mount (default: pki-host)")
@@ -153,15 +225,52 @@ def main() -> None:
     if not root_ca_path:
         die("--root-ca-path must not be empty")
 
-    short_name = ensure_host_identity()
+    identity = ensure_host_identity()
+    short_name = str(identity.get("short_name") or identity.get("fqdn", "").split(".")[0])
+    fqdn = str(identity.get("fqdn") or short_name)
     pki_role = validate_name(
         args.pki_role or f"host-{short_name}", "host PKI role"
     )
     pki_issue_path = f"{pki_mount}/issue/{pki_role}"
     kv_root_path = f"{kv_mount}/data/{root_ca_path}"
 
-    role_id = read_nonempty(args.role_id_file, "role ID")
-    secret_id = read_nonempty(args.secret_id_file, "secret ID")
+    role_id = None
+    secret_id = None
+    client_cert = None
+    client_key = None
+    auth_mount = None
+    cert_role = None
+    client_pki_issue_path = None
+    client_cn = None
+    client_cert_ttl = None
+
+    if args.auth_method == "approle":
+        if not args.role_id_file or not args.secret_id_file:
+            die("--role-id-file and --secret-id-file are required for --auth-method approle")
+        role_id = read_nonempty(args.role_id_file, "role ID")
+        secret_id = read_nonempty(args.secret_id_file, "secret ID")
+    else:
+        if not args.client_cert_file or not args.client_key_file:
+            die("--client-cert-file and --client-key-file are required for --auth-method cert")
+        client_cert = read_nonempty(args.client_cert_file, "client certificate")
+        client_key = read_nonempty(args.client_key_file, "client key")
+        validate_client_cert_key(args.client_cert_file, args.client_key_file)
+        auth_mount = "/".join(part for part in args.auth_mount.split("/") if part)
+        if not auth_mount:
+            die("--auth-mount must not be empty")
+        cert_role = validate_name(
+            args.cert_role or f"openbao-agent-{short_name}", "cert auth role"
+        )
+        client_pki_mount = validate_name(args.client_pki_mount, "client PKI mount")
+        client_pki_role = validate_name(
+            args.client_pki_role or f"openbao-agent-{short_name}", "client PKI role"
+        )
+        client_pki_issue_path = f"{client_pki_mount}/issue/{client_pki_role}"
+        client_cn = validate_name(args.client_cn or fqdn, "client CN")
+        if not TTL_RE.match(args.client_cert_ttl):
+            die(f"invalid --client-cert-ttl (expected e.g. 504h): {args.client_cert_ttl}")
+        client_cert_ttl = args.client_cert_ttl
+
     bootstrap = None
     if args.bootstrap_ca:
         if not os.path.isfile(args.bootstrap_ca):
@@ -190,8 +299,12 @@ def main() -> None:
     os.chown(state_root, 0, 0)
     os.chmod(state_root, 0o711)
     os.makedirs(state_dir, mode=0o750, exist_ok=True)
-    os.chown(state_dir, 0, gid)
-    os.chmod(state_dir, 0o750)
+    if args.auth_method == "cert":
+        os.chown(state_dir, uid, gid)
+        os.chmod(state_dir, 0o700)
+    else:
+        os.chown(state_dir, 0, gid)
+        os.chmod(state_dir, 0o750)
     os.makedirs(staging_dir, mode=0o700, exist_ok=True)
     os.chown(staging_dir, uid, gid)
     os.chmod(staging_dir, 0o700)
@@ -199,8 +312,60 @@ def main() -> None:
     os.chown(config_dir, 0, 0)
     os.chmod(config_dir, 0o755)
 
-    write_atomic(os.path.join(state_dir, "role-id"), role_id.strip() + b"\n", 0o640, 0, gid)
-    write_atomic(os.path.join(state_dir, "secret-id"), secret_id.strip() + b"\n", 0o640, 0, gid)
+    if args.auth_method == "approle":
+        write_atomic(os.path.join(state_dir, "role-id"), role_id.strip() + b"\n", 0o640, 0, gid)
+        write_atomic(os.path.join(state_dir, "secret-id"), secret_id.strip() + b"\n", 0o640, 0, gid)
+        auto_auth_block = "\n".join(
+            [
+                '  method "approle" {',
+                "    config = {",
+                '      role_id_file_path = "/var/lib/openbao/host/role-id"',
+                '      secret_id_file_path = "/var/lib/openbao/host/secret-id"',
+                "      remove_secret_id_file_after_reading = false",
+                "    }",
+                "  }",
+            ]
+        )
+        client_cert_template = ""
+    else:
+        write_atomic(os.path.join(state_dir, "client.crt"), client_cert.strip() + b"\n", 0o600, uid, gid)
+        write_atomic(os.path.join(state_dir, "client.key"), client_key.strip() + b"\n", 0o600, uid, gid)
+        auto_auth_block = "\n".join(
+            [
+                '  method "cert" {',
+                f"    mount_path = {hcl_string(auth_mount)}",
+                "    config = {",
+                f"      name = {hcl_string(cert_role)}",
+                '      client_cert = "/var/lib/openbao/host/client.crt"',
+                '      client_key = "/var/lib/openbao/host/client.key"',
+                "      reload = true",
+                "    }",
+                "  }",
+            ]
+        )
+        client_cert_template = "\n".join(
+            [
+                "",
+                "template {",
+                "  contents = <<EOT",
+                f'{{{{- with pkiCert {hcl_string(client_pki_issue_path)} {hcl_string("common_name=" + client_cn)} {hcl_string("ttl=" + client_cert_ttl)} -}}}}',
+                "{{ .Cert }}",
+                "{{ .CA }}",
+                '{{- .Key | writeToFile "/var/lib/openbao/host/staging/client.key" "openbao-agent-host" "openbao-agent-host" "0600" -}}',
+                '{{- .Cert | writeToFile "/var/lib/openbao/host/staging/client.crt" "openbao-agent-host" "openbao-agent-host" "0600" -}}',
+                '{{- .CA | writeToFile "/var/lib/openbao/host/staging/client-ca-chain.pem" "openbao-agent-host" "openbao-agent-host" "0644" -}}',
+                "{{- end -}}",
+                "EOT",
+                '  destination = "/var/lib/openbao/host/staging/client-bundle.pem"',
+                '  perms = "0600"',
+                "  error_on_missing_key = true",
+                "  exec {",
+                '    command = ["/usr/libexec/openbao/rotate-client-cert", "host"]',
+                '    timeout = "30s"',
+                "  }",
+                "}",
+            ]
+        )
 
     bootstrap_path = os.path.join(config_dir, "bootstrap-ca.pem")
     if bootstrap is not None:
@@ -220,9 +385,11 @@ def main() -> None:
     replacements = {
         "@@ADDRESS@@": hcl_string(args.address),
         "@@VAULT_TLS@@": tls_block,
+        "@@AUTO_AUTH_METHOD@@": auto_auth_block,
         "@@KV_ROOT_PATH@@": kv_root_path,
         "@@ROOT_FIELD@@": root_ca_field,
         "@@PKI_ISSUE_PATH@@": pki_issue_path,
+        "@@CLIENT_CERT_TEMPLATE@@": client_cert_template,
     }
     for needle, value in replacements.items():
         config = config.replace(needle, value)
@@ -237,7 +404,10 @@ def main() -> None:
         gid,
     )
 
-    print(f"Wrote host agent configuration for role {pki_role} ({pki_issue_path}).")
+    print(
+        f"Wrote host agent configuration for role {pki_role} "
+        f"({pki_issue_path}, auth_method={args.auth_method})."
+    )
     if not args.no_start:
         run(["systemctl", "daemon-reload"])
         run(

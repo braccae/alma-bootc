@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Remove this host's OpenBao enrollment, host certificate, and root CA trust.
+# Remove this host's OpenBao enrollment (AppRole and mTLS client credentials),
+# host certificate, and root CA trust.
 # Per-service certificates are intentionally left alone; re-enroll the host if
 # services still need to verify the homelab CA.
 set -euo pipefail

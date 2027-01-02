@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Validate and atomically rotate an OpenBao Agent instance's own mTLS client
+# certificate and private key from staging into /var/lib/openbao/<instance>/.
+#
+# Runs unprivileged as openbao-agent-<instance> via template exec{} after
+# OpenBao Agent renews the client certificate. Existing valid client.crt and
+# client.key are preserved if validation fails.
+set -euo pipefail
+umask 077
+
+if [ "$#" -ne 1 ]; then
+    echo "Usage: rotate-client-cert <instance>" >&2
+    exit 2
+fi
+
+INSTANCE="$1"
+[[ "$INSTANCE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || {
+    echo "openbao-rotate-client-cert: invalid instance name: $INSTANCE" >&2
+    exit 1
+}
+
+STATE_ROOT="${OPENBAO_STATE_ROOT:-/var/lib/openbao}"
+STATE="${STATE_ROOT}/${INSTANCE}"
+STAGING="${STATE}/staging"
+SRC_CERT="${STAGING}/client.crt"
+SRC_KEY="${STAGING}/client.key"
+SRC_CHAIN="${STAGING}/client-ca-chain.pem"
+DEST_CERT="${STATE}/client.crt"
+DEST_KEY="${STATE}/client.key"
+
+die() {
+    echo "openbao-rotate-client-cert(${INSTANCE}): $*" >&2
+    exit 1
+}
+
+[ -s "$SRC_CERT" ] || die "missing or empty staged client certificate: $SRC_CERT"
+[ -s "$SRC_KEY" ] || die "missing or empty staged client key: $SRC_KEY"
+
+openssl x509 -in "$SRC_CERT" -noout >/dev/null 2>&1 || die "invalid staged client certificate"
+openssl pkey -in "$SRC_KEY" -pubout -passin pass: >/dev/null 2>&1 || die "invalid staged client key"
+
+cert_pub="$(openssl x509 -in "$SRC_CERT" -noout -pubkey 2>/dev/null)" || die "cannot read staged certificate public key"
+key_pub="$(openssl pkey -in "$SRC_KEY" -pubout -passin pass: 2>/dev/null)" || die "cannot read staged key public key"
+[ "$cert_pub" = "$key_pub" ] || die "staged client certificate and key do not match"
+
+openssl x509 -in "$SRC_CERT" -noout -checkend 0 >/dev/null 2>&1 || die "staged client certificate is expired"
+
+tmp_cert="$(mktemp "${STATE}/.client.crt.tmp.XXXXXX")" || die "mktemp failed for client.crt in $STATE"
+tmp_key="$(mktemp "${STATE}/.client.key.tmp.XXXXXX")" || die "mktemp failed for client.key in $STATE"
+cleanup() {
+    rm -f -- "$tmp_cert" "$tmp_key"
+}
+trap cleanup EXIT
+
+cat -- "$SRC_CERT" > "$tmp_cert"
+if [ -s "$SRC_CHAIN" ]; then
+    printf '\n' >> "$tmp_cert"
+    cat -- "$SRC_CHAIN" >> "$tmp_cert"
+fi
+cp -- "$SRC_KEY" "$tmp_key"
+chmod 0600 "$tmp_cert" "$tmp_key"
+
+if [ -f "$DEST_CERT" ] && [ -f "$DEST_KEY" ] \
+    && cmp -s "$tmp_cert" "$DEST_CERT" \
+    && cmp -s "$tmp_key" "$DEST_KEY"; then
+    exit 0
+fi
+
+mv -f -- "$tmp_key" "$DEST_KEY"
+mv -f -- "$tmp_cert" "$DEST_CERT"
+trap - EXIT

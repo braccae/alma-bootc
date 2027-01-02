@@ -22,16 +22,27 @@ STAGING="${STATE}/staging"
 echo "instance: ${instance}"
 if [ -f "$CONFIG" ]; then
     echo "config: ${CONFIG} ($(stat -c '%U:%G %a' "$CONFIG"))"
+    if grep -Eq 'method[[:space:]]+"cert"' "$CONFIG"; then
+        echo "auth_method: cert"
+    elif grep -Eq 'method[[:space:]]+"approle"' "$CONFIG"; then
+        echo "auth_method: approle"
+    else
+        echo "auth_method: unknown"
+    fi
 else
     echo "config: missing"
+    echo "auth_method: none"
 fi
-for f in role-id secret-id; do
+for f in role-id secret-id client.crt client.key; do
     if [ -f "${STATE}/${f}" ]; then
         echo "${f}: present ($(stat -c '%U:%G %a' "${STATE}/${f}"))"
     else
         echo "${f}: missing"
     fi
 done
+if [ -f "${STATE}/client.crt" ]; then
+    echo "client certificate: $(openssl x509 -in "${STATE}/client.crt" -noout -subject -enddate 2>/dev/null | tr '\n' ' ' || echo unreadable)"
+fi
 
 if command -v systemctl >/dev/null 2>&1; then
     for unit in "openbao-agent@${instance}.service" "openbao-cert-install@${instance}.service" "openbao-cert-install@${instance}.path"; do
