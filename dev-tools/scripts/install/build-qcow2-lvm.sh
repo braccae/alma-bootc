@@ -748,18 +748,21 @@ podman run \
     --rm \
     --privileged \
     --security-opt label=disable \
-    -v "${TARGET_VAR}:/mnt/var" \
+    -v "${TARGET_VAR}:/target-var" \
     --entrypoint "" \
     "$IMAGE_REF" \
     bash -euo pipefail -c '
         if command -v setfattr >/dev/null 2>&1; then
-            setfattr -n security.selinux -v system_u:object_r:var_t:s0 /mnt/var
+            setfattr -n security.selinux -v system_u:object_r:var_t:s0 /target-var
         elif command -v chcon >/dev/null 2>&1; then
-            chcon system_u:object_r:var_t:s0 /mnt/var || true
+            chcon system_u:object_r:var_t:s0 /target-var || true
         fi
         fc="/etc/selinux/targeted/contexts/files/file_contexts"
-        if command -v setfiles >/dev/null 2>&1 && [[ -f "$fc" ]] && [[ -d /mnt/var/home ]]; then
-            setfiles -F -r /mnt "$fc" /mnt/var/home
+        if command -v setfiles >/dev/null 2>&1 && [[ -f "$fc" ]] && [[ -d /target-var/home ]]; then
+            mkdir -p /tmp/selinux-root/var
+            mount --bind /target-var /tmp/selinux-root/var
+            trap "umount /tmp/selinux-root/var" EXIT
+            setfiles -F -r /tmp/selinux-root "$fc" /tmp/selinux-root/var/home
         fi
     '
 
