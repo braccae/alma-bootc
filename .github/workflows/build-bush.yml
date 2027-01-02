@@ -28,6 +28,9 @@ on:
 
 env:
   REGISTRY: ghcr.io
+  OPENBAO_ADDR: https://openbao.homelabb.cc
+  SMB_HOST: truenas-scale.leo-banjo.ts.net
+  SMB_SHARE: artifacts
 
 jobs:
   build-qcow2:
@@ -35,6 +38,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     strategy:
       matrix:
         include:
@@ -63,9 +67,9 @@ jobs:
             btrfs-progs \
             parted \
             gdisk \
-            qemu-utils
-          curl -fsSL https://rclone.org/install.sh | sudo bash
-          rclone version
+            qemu-utils \
+            jq \
+            smbclient
 
       - name: Checkout
         id: checkout
@@ -89,32 +93,90 @@ jobs:
             --target-imgref "$TARGET_REF" \
             --output "$OUTPUT_PATH"
 
-      - name: Push via Rclone
+      - name: Upload qcow2 to TrueNAS via Tailscale SMB
         env:
-          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
+          set -euo pipefail
+          if [[ -z "$CF_ACCESS_CLIENT_ID" || -z "$CF_ACCESS_CLIENT_SECRET" ]]; then
+            echo "Error: CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET secrets must be set." >&2
+            exit 1
+          fi
+
+          OIDC_JWT="$(curl -fsSL \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fopenbao.homelabb.cc" \
+            | jq -er '.value')"
+
+          BAO_TOKEN="$(curl -fsSL \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
+            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg jwt "$OIDC_JWT" '{role: "ci_gh_alma-bootc", jwt: $jwt}')" \
+            "${OPENBAO_ADDR}/v1/auth/jwt-github/login" \
+            | jq -er '.auth.client_token')"
+          echo "::add-mask::${BAO_TOKEN}"
+
+          TS_AUTHKEY="$(curl -fsSL \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
+            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "X-Vault-Token: ${BAO_TOKEN}" \
+            "${OPENBAO_ADDR}/v1/tailscale/creds/ci-gh-alma-bootc" \
+            | jq -er '.data.key')"
+          echo "::add-mask::${TS_AUTHKEY}"
+
+          SMB_JSON="$(curl -fsSL \
+            -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
+            -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
+            -H "X-Vault-Token: ${BAO_TOKEN}" \
+            "${OPENBAO_ADDR}/v1/kv/data/ci/github/alma-bootc/smb")"
+          SMB_USER="$(jq -r '.data.data.username // .data.data.user // empty' <<< "$SMB_JSON")"
+          SMB_PASS="$(jq -r '.data.data.password // .data.data.pass // empty' <<< "$SMB_JSON")"
+          SMB_DOMAIN="$(jq -r '.data.data.domain // .data.data.workgroup // empty' <<< "$SMB_JSON")"
+          if [[ -z "$SMB_USER" || -z "$SMB_PASS" ]]; then
+            echo "Error: missing username/password in kv/data/ci/github/alma-bootc/smb (keys: $(jq -rc '.data.data | keys' <<< "$SMB_JSON"))" >&2
+            exit 1
+          fi
+          echo "::add-mask::${SMB_USER}"
+          echo "::add-mask::${SMB_PASS}"
+
           umask 077
-          printf "%s\n" "$RCLONE_CONFIG_CONTENT" > /tmp/rclone.conf
-          trap 'rm -f /tmp/rclone.conf' EXIT
-          TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-          rclone --config /tmp/rclone.conf copyto \
-            --webdav-nextcloud-chunk-size 50M \
-            "output/${{ env.IMAGE_NAME }}/${{ env.TAG }}/qcow2/disk.qcow2" \
-            "ppc-iso-hashed:/${{ env.IMAGE_NAME }}/${{ env.TAG }}/${{ env.IMAGE_NAME }}-${{ env.TAG }}-${ARCH}-${TIMESTAMP}.qcow2"
+          SMB_AUTH_FILE="$(mktemp /tmp/smb-auth.XXXXXX)"
+          cleanup() {
+            rm -f "$SMB_AUTH_FILE"
+            if command -v tailscale >/dev/null 2>&1; then
+              sudo tailscale logout || true
+            fi
+          }
+          trap cleanup EXIT
 
-      # - name: Install b2 via python
-      #   run: |
-      #     pip3 install --upgrade b2
+          {
+            printf 'username = %s\n' "$SMB_USER"
+            printf 'password = %s\n' "$SMB_PASS"
+            if [[ -n "$SMB_DOMAIN" ]]; then
+              printf 'domain = %s\n' "$SMB_DOMAIN"
+            fi
+          } > "$SMB_AUTH_FILE"
 
-      # - name: Upload to Backblaze
-      #   id: upload-b2
-      #   env:
-      #     B2_APPLICATION_KEY_ID: ${{ secrets.B2_KEY_ID }}
-      #     B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-      #   run: |
-      #     b2 account authorize 2> /dev/null > /dev/null
-      #     b2 file upload \
-      #       --threads 4 \
-      #       ${{ secrets.B2_BUCKET_NAME }} \
-      #       output/qcow2/disk.qcow2 \
-      #       artifacts/coreos-$ARCH.qcow2
+          curl -fsSL https://tailscale.com/install.sh | sudo sh
+          sudo tailscale up \
+            --authkey="${TS_AUTHKEY}" \
+            --accept-dns=true \
+            --hostname="gha-alma-bootc-${ARCH}"
+
+          for _ in $(seq 1 15); do
+            if getent hosts "${SMB_HOST}" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          LOCAL_FILE="output/${IMAGE_NAME}/${TAG}/qcow2/disk.qcow2"
+          REMOTE_DIR="bootc/import"
+          REMOTE_FILE="${IMAGE_NAME}-${TAG}-${ARCH}.qcow2"
+
+          smbclient "//${SMB_HOST}/${SMB_SHARE}" -A "$SMB_AUTH_FILE" -c "mkdir bootc" || true
+          smbclient "//${SMB_HOST}/${SMB_SHARE}" -A "$SMB_AUTH_FILE" -c "mkdir ${REMOTE_DIR}" || true
+          smbclient "//${SMB_HOST}/${SMB_SHARE}" -A "$SMB_AUTH_FILE" \
+            -c "cd ${REMOTE_DIR}; put \"${LOCAL_FILE}\" \"${REMOTE_FILE}\""
