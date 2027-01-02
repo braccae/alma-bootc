@@ -60,6 +60,7 @@ jobs:
             dosfstools \
             e2fsprogs \
             xfsprogs \
+            btrfs-progs \
             parted \
             gdisk \
             qemu-utils

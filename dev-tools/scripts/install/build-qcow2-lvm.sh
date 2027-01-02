@@ -8,8 +8,8 @@ set -euo pipefail
 #   GPT p1: 512M EFI System Partition (/boot/efi, FAT32)
 #   GPT p2: 1G   /boot (ext4)
 #   GPT p3: rest LVM2 PV -> VG (default: vg_alma)
-#             - lv_root (/,    XFS, default: 16G)
-#             - lv_var  (/var, XFS, default: 100%FREE)
+#             - lv_root (/,    XFS,   default: 16G)
+#             - lv_var  (/var, Btrfs, default: 100%FREE)
 #   /etc remains inside / (standard bootc/ostree 3-way merge semantics).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +22,7 @@ OUTPUT_PATH="${OUTPUT_PATH:-./output/qcow2/disk.qcow2}"
 DISK_SIZE="${DISK_SIZE:-36G}"
 ROOT_SIZE="${ROOT_SIZE:-16G}"
 VAR_SIZE="${VAR_SIZE:-100%FREE}"
+VAR_MOUNT_OPTS="${VAR_MOUNT_OPTS:-defaults,noatime,compress=zstd:3}"
 VG_NAME="${VG_NAME:-vg_alma}"
 CONFIG_TOML="${CONFIG_TOML:-${REPO_ROOT}/build/config-img.toml}"
 ADMIN_USER="${ADMIN_USER-__DEFAULT__}"
@@ -51,6 +52,8 @@ Options:
                        Default: 16G
   --var-size SIZE      LVM lv_var size, fixed or %FREE (env: VAR_SIZE)
                        Default: 100%FREE
+  --var-mount-opts OPT Mount options for Btrfs /var LV (env: VAR_MOUNT_OPTS)
+                       Default: defaults,noatime,compress=zstd:3
   --vg-name NAME       LVM volume group name (env: VG_NAME)
                        Default: vg_alma
   --admin-user NAME    Admin username to provision (env: ADMIN_USER).
@@ -101,6 +104,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --var-size)
             VAR_SIZE="${2:?--var-size requires a value}"
+            shift 2
+            ;;
+        --var-mount-opts)
+            VAR_MOUNT_OPTS="${2:?--var-mount-opts requires a value}"
             shift 2
             ;;
         --vg-name)
@@ -170,6 +177,8 @@ REQUIRED_CMDS=(
     mkfs.vfat
     mkfs.ext4
     mkfs.xfs
+    mkfs.btrfs
+    btrfs
     blkid
     mount
     umount
@@ -278,7 +287,7 @@ echo "  Output:     ${OUTPUT_PATH}"
 echo "  Disk size:  ${DISK_SIZE}"
 echo "  VG name:    ${VG_NAME}"
 echo "  lv_root:    ${ROOT_SIZE} (XFS, /)"
-echo "  lv_var:     ${VAR_SIZE} (XFS, /var)"
+echo "  lv_var:     ${VAR_SIZE} (Btrfs, /var, ${VAR_MOUNT_OPTS})"
 echo "  Admin user: ${ADMIN_USER:-<none>} (groups: ${ADMIN_GROUPS:-<none>})"
 
 if [[ "$SKIP_PULL" -eq 0 ]]; then
@@ -349,7 +358,7 @@ echo "--- Formatting filesystems ---"
 mkfs.vfat -F 32 -n EFI "$EFI_PART"
 mkfs.ext4 -F -L boot "$BOOT_PART"
 mkfs.xfs -f -L root "$LV_ROOT_DEV"
-mkfs.xfs -f -L var "$LV_VAR_DEV"
+mkfs.btrfs -f -L var "$LV_VAR_DEV"
 
 EFI_UUID="$(blkid -s UUID -o value "$EFI_PART")"
 BOOT_UUID="$(blkid -s UUID -o value "$BOOT_PART")"
@@ -474,7 +483,7 @@ ensure_fstab_entry() {
 
 ensure_fstab_entry "/boot"     "UUID=${BOOT_UUID} /boot ext4 defaults 0 2"
 ensure_fstab_entry "/boot/efi" "UUID=${EFI_UUID} /boot/efi vfat umask=0077,shortname=winnt 0 2"
-ensure_fstab_entry "/var"      "UUID=${VAR_UUID} /var xfs defaults 0 0"
+ensure_fstab_entry "/var"      "UUID=${VAR_UUID} /var btrfs ${VAR_MOUNT_OPTS} 0 0"
 
 echo "Resulting ${FSTAB_PATH}:"
 cat "$FSTAB_PATH"
@@ -552,6 +561,107 @@ if [[ -n "$ADMIN_USER" ]]; then
     echo "Wheel group:      $(grep "^wheel:" "${DEPLOY_ETC}/group")"
 fi
 
+echo "--- Installing grow-lvm-var.service oneshot unit ---"
+cat > "${DEPLOY_ETC}/grow-lvm-var.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Idempotently expand the LVM2 PV partition to fill its backing disk,
+# resize the PV, extend the /var LV to 100%FREE, and grow the /var filesystem.
+
+VAR_SRC="$(findmnt -n -o SOURCE /var | sed 's/\[.*\]$//')"
+if [[ -z "$VAR_SRC" ]]; then
+    echo "grow-lvm-var: /var source device not found; skipping."
+    exit 0
+fi
+
+VG_NAME="$(lvs --noheadings -o vg_name "$VAR_SRC" 2>/dev/null | awk '{print $1}')"
+if [[ -z "$VG_NAME" ]]; then
+    echo "grow-lvm-var: ${VAR_SRC} is not an LVM logical volume; skipping."
+    exit 0
+fi
+
+mapfile -t PVS < <(pvs --noheadings -o pv_name --select "vg_name=${VG_NAME}" 2>/dev/null | awk '{print $1}')
+if [[ ${#PVS[@]} -eq 0 ]]; then
+    echo "grow-lvm-var: no PVs found for VG ${VG_NAME}; skipping."
+    exit 0
+fi
+
+for pv in "${PVS[@]}"; do
+    pv_real="$(readlink -f "$pv")"
+    pv_type="$(lsblk -no TYPE "$pv_real" 2>/dev/null | head -n 1)"
+    if [[ "$pv_type" == "part" ]]; then
+        pkname="$(lsblk -no PKNAME "$pv_real" 2>/dev/null | head -n 1)"
+        partnum="$(cat "/sys/class/block/$(basename "$pv_real")/partition" 2>/dev/null || true)"
+        if [[ -n "$pkname" ]] && [[ -n "$partnum" ]]; then
+            disk="/dev/${pkname}"
+            if command -v growpart >/dev/null 2>&1; then
+                set +e
+                growpart "$disk" "$partnum"
+                rc=$?
+                set -e
+                if [[ "$rc" -ne 0 ]] && [[ "$rc" -ne 1 ]]; then
+                    echo "grow-lvm-var: growpart ${disk} ${partnum} failed with rc=${rc}" >&2
+                    exit "$rc"
+                fi
+            elif command -v sfdisk >/dev/null 2>&1; then
+                if command -v sgdisk >/dev/null 2>&1; then
+                    sgdisk -e "$disk" || true
+                fi
+                echo ", +" | sfdisk --no-reread -N "$partnum" "$disk" || true
+                partx -u "$disk" || partprobe "$disk" || true
+            fi
+            if command -v udevadm >/dev/null 2>&1; then
+                udevadm settle || true
+            fi
+        fi
+    fi
+    pvresize "$pv_real"
+done
+
+FREE_PE="$(vgs --noheadings -o vg_free_count "$VG_NAME" 2>/dev/null | awk '{print $1}')"
+if [[ -n "$FREE_PE" ]] && [[ "$FREE_PE" -gt 0 ]]; then
+    lvextend -l +100%FREE "$VAR_SRC"
+fi
+
+VAR_FSTYPE="$(findmnt -n -o FSTYPE /var)"
+case "$VAR_FSTYPE" in
+    btrfs)
+        btrfs filesystem resize max /var
+        ;;
+    xfs)
+        xfs_growfs /var
+        ;;
+    ext4|ext3|ext2)
+        resize2fs "$VAR_SRC"
+        ;;
+    *)
+        echo "grow-lvm-var: unsupported /var filesystem '${VAR_FSTYPE}'; skipping fs resize."
+        ;;
+esac
+EOF
+chmod 0755 "${DEPLOY_ETC}/grow-lvm-var.sh"
+
+mkdir -p "${DEPLOY_ETC}/systemd/system/multi-user.target.wants"
+cat > "${DEPLOY_ETC}/systemd/system/grow-lvm-var.service" <<'EOF'
+[Unit]
+Description=Expand LVM2 partition and /var volume to fit disk
+ConditionVirtualization=!container
+After=local-fs.target
+RequiresMountsFor=/var
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /etc/grow-lvm-var.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 "${DEPLOY_ETC}/systemd/system/grow-lvm-var.service"
+ln -sf /etc/systemd/system/grow-lvm-var.service \
+    "${DEPLOY_ETC}/systemd/system/multi-user.target.wants/grow-lvm-var.service"
+
 echo "--- Restoring SELinux labels on modified /etc files ---"
 # Ensure files created or rewritten by this script / systemd-sysusers carry
 # exact targeted policy labels (shadow_t, passwd_file_t, etc_t) even when built
@@ -576,7 +686,9 @@ podman run \
                 /deploy/etc/subuid \
                 /deploy/etc/subgid \
                 /deploy/etc/sysusers.d \
-                /deploy/etc/tmpfiles.d; do
+                /deploy/etc/tmpfiles.d \
+                /deploy/etc/grow-lvm-var.sh \
+                /deploy/etc/systemd/system; do
                 [[ -e "$p" ]] && paths+=("$p")
             done
             if [[ ${#paths[@]} -gt 0 ]]; then
@@ -587,10 +699,11 @@ podman run \
 
 echo "--- Seeding and labeling separate /var LV for SELinux ---"
 # Mount lv_var separately after bootc install, copy any files bootc seeded into
-# the stateroot var directory, and set security.selinux=var_t via setfattr so
-# SELinux enforcing boots cleanly even when built on a non-SELinux host (Ubuntu).
+# the stateroot var directory, provision the admin user's Btrfs home subvolumes,
+# and set SELinux labels so enforcing mode boots cleanly even when built on a
+# non-SELinux host (Ubuntu).
 mkdir -p "$TARGET_VAR"
-mount "$LV_VAR_DEV" "$TARGET_VAR"
+mount -o "$VAR_MOUNT_OPTS" "$LV_VAR_DEV" "$TARGET_VAR"
 podman run \
     --rm \
     --privileged \
@@ -604,10 +717,49 @@ podman run \
         if [[ -n "$stateroot_var" ]] && [[ -d "$stateroot_var" ]] && [[ -n "$(ls -A "$stateroot_var")" ]]; then
             cp -aT "$stateroot_var" /target-var
         fi
+    '
+
+if [[ -n "$ADMIN_USER" ]] && [[ "$ADMIN_USER" != "root" ]]; then
+    echo "--- Provisioning Btrfs home subvolumes for '${ADMIN_USER}' ---"
+    ADMIN_UID="$(awk -F: -v u="$ADMIN_USER" '$1 == u { print $3; exit }' "${DEPLOY_ETC}/passwd")"
+    ADMIN_GID="$(awk -F: -v u="$ADMIN_USER" '$1 == u { print $4; exit }' "${DEPLOY_ETC}/passwd")"
+    ADMIN_HOME="${TARGET_VAR}/home/${ADMIN_USER}"
+    ADMIN_CONTAINERS="${ADMIN_HOME}/.local/share/containers"
+
+    mkdir -p "${TARGET_VAR}/home"
+    if [[ ! -e "$ADMIN_HOME" ]]; then
+        btrfs subvolume create "$ADMIN_HOME"
+    fi
+    mkdir -p "${ADMIN_HOME}/.config" "${ADMIN_HOME}/.local/share"
+    if [[ ! -e "$ADMIN_CONTAINERS" ]]; then
+        btrfs subvolume create "$ADMIN_CONTAINERS"
+    fi
+
+    chmod 0700 "$ADMIN_HOME"
+    chmod 0755 "${ADMIN_HOME}/.config" "${ADMIN_HOME}/.local" "${ADMIN_HOME}/.local/share" "$ADMIN_CONTAINERS"
+    chown -R "${ADMIN_UID}:${ADMIN_GID}" "$ADMIN_HOME"
+
+    # Verify both home and nested containers subvolumes were created
+    btrfs subvolume show "$ADMIN_HOME" >/dev/null
+    btrfs subvolume show "$ADMIN_CONTAINERS" >/dev/null
+fi
+
+podman run \
+    --rm \
+    --privileged \
+    --security-opt label=disable \
+    -v "${TARGET_VAR}:/mnt/var" \
+    --entrypoint "" \
+    "$IMAGE_REF" \
+    bash -euo pipefail -c '
         if command -v setfattr >/dev/null 2>&1; then
-            setfattr -n security.selinux -v system_u:object_r:var_t:s0 /target-var
+            setfattr -n security.selinux -v system_u:object_r:var_t:s0 /mnt/var
         elif command -v chcon >/dev/null 2>&1; then
-            chcon system_u:object_r:var_t:s0 /target-var || true
+            chcon system_u:object_r:var_t:s0 /mnt/var || true
+        fi
+        fc="/etc/selinux/targeted/contexts/files/file_contexts"
+        if command -v setfiles >/dev/null 2>&1 && [[ -f "$fc" ]] && [[ -d /mnt/var/home ]]; then
+            setfiles -F -r /mnt "$fc" /mnt/var/home
         fi
     '
 
