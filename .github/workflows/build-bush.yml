@@ -109,7 +109,19 @@ jobs:
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fopenbao.homelabb.cc" \
             | jq -er '.value')"
 
-          BAO_TOKEN="$(curl -fsSL \
+          bao_curl() {
+            local resp http_code body
+            resp="$(curl -sS -w '\n%{http_code}' "$@")"
+            http_code="${resp##*$'\n'}"
+            body="${resp%$'\n'*}"
+            if [[ "$http_code" != 2* ]]; then
+              echo "Error: OpenBao request failed with HTTP ${http_code}" >&2
+              exit 1
+            fi
+            printf '%s' "$body"
+          }
+
+          BAO_TOKEN="$(bao_curl \
             -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
             -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
             -H "Content-Type: application/json" \
@@ -118,7 +130,7 @@ jobs:
             | jq -er '.auth.client_token')"
           echo "::add-mask::${BAO_TOKEN}"
 
-          TS_AUTHKEY="$(curl -fsSL \
+          TS_AUTHKEY="$(bao_curl \
             -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
             -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
             -H "X-Vault-Token: ${BAO_TOKEN}" \
@@ -126,7 +138,7 @@ jobs:
             | jq -er '.data.key')"
           echo "::add-mask::${TS_AUTHKEY}"
 
-          SMB_JSON="$(curl -fsSL \
+          SMB_JSON="$(bao_curl \
             -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
             -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
             -H "X-Vault-Token: ${BAO_TOKEN}" \
